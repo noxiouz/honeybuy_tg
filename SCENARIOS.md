@@ -541,7 +541,7 @@ then the bot must use `external_reply.voice` as the voice source.
 
 Given the bot has tracked a latest `Added` bot message,
 when the user sends `отмени`, `отмена`, `не надо`, or another supported undo
-phrase,
+phrase without replying to a message,
 then the bot removes the items on the latest tracked `Added` message.
 For a multi-page result this is the last successfully tracked page.
 
@@ -568,9 +568,12 @@ Tracked multi-item `Added` results may be undone as a batch per message.
 
 ### REPLY-005 Missing Bot Message Context
 
-Given a reply-context command references an untracked message,
+Given a reply-context command references an untracked message, a message
+from another chat or only an external reply,
 when the bot cannot map the reply to shopping items,
-then it replies that it cannot map the reply to shopping-list items.
+then it explains that it cannot identify the items and leaves the list unchanged.
+An undo reply to an untracked message, such as a transcript-only page, never
+falls back to the latest `Added` message.
 
 ### REPLY-006 Voice Reply Context
 

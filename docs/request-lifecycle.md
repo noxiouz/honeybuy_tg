@@ -185,8 +185,11 @@ Responses for added, removed, bought, list, and shop results may carry tracked
 shopping-item IDs. Context commands use those IDs rather than reparsing the
 display text.
 
-- An undo phrase uses a replied tracked `added` result when present, otherwise
-  the most recent tracked `added` result in the chat.
+- Only a reply target from the same chat can identify a tracked message.
+  An external reply alone or a message from another chat cannot supply item
+  IDs or trigger a lookup of the latest addition.
+- An undo reply requires a tracked `added` result on the exact message.
+  Replying to an untracked message leaves the list unchanged.
 - Each delivered page tracks only its displayed items. An undo without a
   reply affects the last tracked `added` page. Replying to a different page
   undoes the items on that page as a batch.

@@ -1199,47 +1199,35 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return False
         target_reply = reply_to_message or message.reply_to_message
 
-        if is_undo_added_request(text) or (
+        undo = is_undo_added_request(text) or (
             parsed.action == ParsedAction.REMOVE_ITEMS
             and is_last_added_reference(parsed.items)
-        ):
-            row = None
-            if target_reply is not None:
-                row = await storage.get_bot_message(
-                    chat_id=message.chat.id,
-                    message_id=target_reply.message_id,
-                )
-            if row is None:
-                row = await storage.get_latest_bot_message(
-                    chat_id=message.chat.id,
-                    kind="added",
-                )
-            if row is None or row["kind"] != "added":
-                await delivery.send(message, "I do not know which added items to undo.")
-                return True
-            item_ids = parse_item_ids(row["item_ids"])
-            if not item_ids:
-                await delivery.send(message, "That message has no tracked shopping items.")
-                return True
-            await update_items_from_ids(
-                message=message,
-                item_ids=item_ids,
-                action=ParsedAction.REMOVE_ITEMS,
-                source="reply_context",
-            )
-            return True
-
-        if target_reply is None:
-            return False
-        if parsed.action not in {ParsedAction.REMOVE_ITEMS, ParsedAction.MARK_BOUGHT}:
-            return False
-        if not is_context_item_reference(parsed.items):
-            return False
-
-        row = await storage.get_bot_message(
-            chat_id=message.chat.id,
-            message_id=target_reply.message_id,
         )
+        is_reply = target_reply is not None or message.external_reply is not None
+        refers_to_items = (
+            is_reply
+            and parsed.action in {ParsedAction.REMOVE_ITEMS, ParsedAction.MARK_BOUGHT}
+            and is_context_item_reference(parsed.items)
+        )
+        if not (undo or refers_to_items):
+            return False
+
+        if target_reply is not None and target_reply.chat.id == message.chat.id:
+            row = await storage.get_bot_message(
+                chat_id=message.chat.id,
+                message_id=target_reply.message_id,
+            )
+        elif undo and not is_reply:
+            row = await storage.get_latest_bot_message(
+                chat_id=message.chat.id,
+                kind="added",
+            )
+        else:
+            row = None
+
+        if undo and (row is None or row["kind"] != "added"):
+            await delivery.send(message, "I do not know which added items to undo.")
+            return True
         if row is None:
             await delivery.send(message, "I cannot map that reply to shopping-list items.")
             return True
@@ -1258,7 +1246,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         await update_items_from_ids(
             message=message,
             item_ids=item_ids,
-            action=parsed.action,
+            action=ParsedAction.REMOVE_ITEMS if undo else parsed.action,
             source="reply_context",
         )
         return True

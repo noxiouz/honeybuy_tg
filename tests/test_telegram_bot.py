@@ -3904,3 +3904,48 @@ async def test_chat_isolation_serializes_by_destination(monkeypatch, tmp_path, k
 
     after = await storage.list_items(chat_id=-1001)
     assert {item.name for item in after} == ({"milk"} if kind == "callback" else {"milk", "eggs"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("context", ["untracked", "external", "other_chat"])
+async def test_undo_only_uses_latest_added_without_a_reply(tmp_path, context):
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+    await dispatcher.feed_update(bot, make_text_update("/add milk"))
+    milk_id = session.next_message_id
+    milk_text = sent_message_texts(session)[-1]
+    await dispatcher.feed_update(
+        bot, make_text_update("/add bread", update_id=2, message_id=11)
+    )
+
+    undo = make_text_update(
+        "отмени", update_id=3, message_id=105, reply_text="Transcript only"
+    ).model_dump(by_alias=True, exclude_none=True)
+    message = undo["message"]
+    target = message["reply_to_message"]
+    if context == "external":
+        del message["reply_to_message"]
+        message["external_reply"] = {
+            "origin": {"type": "user", "date": target["date"], "sender_user": target["from"]},
+            "chat": {"id": -42, "type": "supergroup"},
+            "message_id": milk_id,
+        }
+    elif context == "other_chat":
+        target["chat"] = {"id": -42, "type": "supergroup"}
+        target["message_id"] = milk_id
+    await dispatcher.feed_update(bot, Update.model_validate(undo))
+
+    assert [item.name for item in await storage.list_items(chat_id=1)] == ["milk", "bread"]
+    guidance = sent_message_texts(session)[-1]
+    assert "cannot map" in guidance or "do not know which added items" in guidance
+
+    reply = make_text_update(
+        "отмени", update_id=4, message_id=107, reply_text=milk_text
+    ).model_dump(by_alias=True, exclude_none=True)
+    reply["message"]["reply_to_message"]["message_id"] = milk_id
+    await dispatcher.feed_update(bot, Update.model_validate(reply))
+    assert [item.name for item in await storage.list_items(chat_id=1)] == ["bread"]
+
+    await dispatcher.feed_update(
+        bot, make_text_update("отмени", update_id=5, message_id=109)
+    )
+    assert await storage.list_items(chat_id=1) == []
