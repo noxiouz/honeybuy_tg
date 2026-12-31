@@ -1,6 +1,12 @@
 """Access checks for Telegram users and chat-scoped updates."""
 
-from aiogram.types import CallbackQuery, Message
+from collections.abc import Awaitable, Callable
+from enum import Enum, auto
+from typing import Any
+
+from aiogram import BaseMiddleware
+from aiogram.dispatcher.flags import get_flag
+from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from honeybuy_tg.config import Settings
 from honeybuy_tg.telegram import delivery
@@ -97,3 +103,49 @@ async def require_allowed_callback(
         return True
     await delivery.ack(callback, "Chat is not authorized", show_alert=True)
     return False
+
+
+class Access(Enum):
+    CHAT = auto()
+    OWNER = auto()
+    BOOTSTRAP = auto()
+    PUBLIC = auto()
+    INLINE_DESTINATION = auto()
+
+
+class AccessMiddleware(BaseMiddleware):
+    """Apply the matched handler's policy, defaulting to the event chat."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        honeybuy: TelegramContext = data["honeybuy"]
+        policy = get_flag(data, "access", default=Access.CHAT)
+        if policy is Access.PUBLIC:
+            return await handler(event, data)
+        if not isinstance(event, (Message, CallbackQuery)):
+            return None
+
+        if policy in (Access.OWNER, Access.BOOTSTRAP):
+            actor = event.from_user
+            if actor is None or not is_owner_user(
+                user_id=actor.id, username=actor.username, settings=honeybuy.settings
+            ):
+                if isinstance(event, CallbackQuery):
+                    await delivery.ack(
+                        event, get_flag(data, "owner_alert"), show_alert=True
+                    )
+                return None
+
+        if isinstance(event, Message):
+            if policy is not Access.BOOTSTRAP and not await require_allowed(
+                honeybuy, event
+            ):
+                return None
+        elif policy is not Access.INLINE_DESTINATION:
+            if not await require_allowed_callback(honeybuy, event):
+                return None
+        return await handler(event, data)

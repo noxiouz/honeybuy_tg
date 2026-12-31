@@ -37,7 +37,6 @@ from honeybuy_tg.storage import (
     recipe_state_digest,
 )
 from honeybuy_tg.telegram import callbacks, delivery
-from honeybuy_tg.telegram.access import require_allowed, require_allowed_callback
 from honeybuy_tg.telegram.commands import command_argument
 from honeybuy_tg.telegram.context import TelegramContext
 from honeybuy_tg.telegram.shopping import answer_item_result
@@ -355,9 +354,6 @@ async def apply_recipe_overwrite_confirmation(
     action: str,
     confirmation_id: int,
 ) -> None:
-    if not await require_allowed_callback(honeybuy, callback):
-        return
-
     row = await honeybuy.storage.get_pending_confirmation(
         confirmation_id=confirmation_id,
         chat_id=callback.message.chat.id,
@@ -522,8 +518,6 @@ async def apply_recipe_overwrite_confirmation(
 
 
 async def recipes(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     await delivery.send(
         message,
         format_recipe_list(
@@ -533,8 +527,6 @@ async def recipes(message: Message, honeybuy: TelegramContext) -> None:
 
 
 async def recipe_alias(message: Message, honeybuy: TelegramContext) -> None:
-    if message.from_user is None or not await require_allowed(honeybuy, message):
-        return
     alias_request = parse_recipe_alias_argument(
         command_argument(message.text, "/recipe_alias")
     )
@@ -567,8 +559,6 @@ async def recipe_alias(message: Message, honeybuy: TelegramContext) -> None:
 
 
 async def delete_recipe(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     name = command_argument(message.text, "/delete_recipe")
     if not name:
         await delivery.send(message, "Usage: /delete_recipe solyanka")

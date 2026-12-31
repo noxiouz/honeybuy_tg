@@ -89,7 +89,7 @@ for the manual procedure.
 | `telegram_bot.py` | Dispatcher composition, polling, metrics, and voice conversion | `build_dispatcher`, `run_bot` |
 | `telegram/context.py` | Dependencies shared by one dispatcher's handlers | `TelegramContext` |
 | `telegram/commands.py`, `shopping.py`, `recipes.py`, `inline.py`, `voice.py`, `input.py` | Feature routers, callback handlers, and reply context | `build_router`, `build_settings_router` |
-| `telegram/access.py`, `isolation.py` | User and chat access checks, per-chat serialization | `require_allowed`, `require_allowed_callback`, `ChatIsolation` |
+| `telegram/access.py`, `isolation.py` | Matched-route access checks and per-chat serialization | `AccessMiddleware`, `ChatIsolation` |
 | `telegram/callbacks.py`, `delivery.py`, `pages.py` | Callback data, Telegram I/O, and pagination | Typed callback filters, `send`, `edit`, `ack` |
 | `service.py` | Shopping and recipe use cases, inline-item normalization, identity matching, backfill, and deduplication | `ShoppingListService` |
 | `storage.py` | Concrete SQLite repository, expiring inline intents, and transaction-level invariants | `Storage` |

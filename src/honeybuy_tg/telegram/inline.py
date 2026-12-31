@@ -17,7 +17,7 @@ from aiogram.types import (
 
 from honeybuy_tg.metrics import record_shopping_action
 from honeybuy_tg.telegram import callbacks, delivery
-from honeybuy_tg.telegram.access import is_allowed_user
+from honeybuy_tg.telegram.access import Access, is_allowed_user
 from honeybuy_tg.telegram.context import TelegramContext
 
 logger = logging.getLogger("honeybuy_tg.telegram_bot")
@@ -291,6 +291,8 @@ def build_router() -> Router:
     router = Router(name="inline")
     router.inline_query.register(inline_capture_query)
     router.callback_query.register(
-        inline_capture_callback, callbacks.InlineCapture.filter()
+        inline_capture_callback,
+        callbacks.InlineCapture.filter(),
+        flags={"access": Access.INLINE_DESTINATION},
     )
     return router

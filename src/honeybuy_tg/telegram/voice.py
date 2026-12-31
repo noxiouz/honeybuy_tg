@@ -25,7 +25,6 @@ from honeybuy_tg.parser import (
     parsed_command_from_ai,
 )
 from honeybuy_tg.telegram import callbacks, delivery
-from honeybuy_tg.telegram.access import require_allowed, require_allowed_callback
 from honeybuy_tg.telegram.context import TelegramContext
 from honeybuy_tg.telegram.recipes import apply_recipe_command
 from honeybuy_tg.telegram.shopping import (
@@ -255,13 +254,6 @@ async def process_voice_source(
         voice_message.voice.duration,
         voice_message.voice.file_size,
     )
-    if not await require_allowed(honeybuy, command_message):
-        logger.info(
-            "Ignoring voice request from unauthorized chat/user chat_id=%s user_id=%s",
-            command_message.chat.id,
-            command_message.from_user.id,
-        )
-        return
     if voice_message.voice.duration > honeybuy.settings.max_voice_duration_seconds:
         logger.info(
             "Rejecting voice message over duration limit chat_id=%s user_id=%s",
@@ -439,9 +431,6 @@ async def apply_voice_confirmation(
     action: str,
     confirmation_id: int,
 ) -> None:
-    if not await require_allowed_callback(honeybuy, callback):
-        return
-
     row = await honeybuy.storage.get_pending_confirmation(
         confirmation_id=confirmation_id,
         chat_id=callback.message.chat.id,

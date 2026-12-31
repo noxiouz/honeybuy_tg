@@ -6,7 +6,7 @@ gets fresh routers and provides a `TelegramContext` to handlers through the
 `honeybuy` workflow data key. All commands precede `F.voice`, then `F.text`.
 Typed callbacks including inline capture precede the invalid-button fallback.
 Dispatcher-level inner middleware records metrics once per matched message
-or callback, including requests rejected by the handler's access checks.
+or callback, including requests rejected by access middleware.
 
 ## Concurrent Updates
 
@@ -34,10 +34,21 @@ Group authorization is stored by `chat_id`.
 | Unauthorized group | Nobody until the owner runs `/authorize` | Owner receives an authorization hint; other requests are ignored |
 | Bot added to a chat | Addition must be performed by the owner | The bot leaves when the actor is not the owner |
 
-`/whoami` is intentionally available without an authorization check so an
-operator can discover IDs. `/authorize`, `/clear`, and `/text_parse_mode` are
-owner-only. Callback handlers repeat access and, where relevant, owner or
-requester checks; a button is not trusted merely because the bot created it.
+After filters match, `AccessMiddleware` checks chat access by default for
+messages and callbacks. Handler flags select the exceptions and owner checks.
+
+- `/whoami` is public so an operator can discover IDs. The malformed-button
+  fallback is also public and only acknowledges the invalid request.
+- `/authorize` checks the owner before the chat has been authorized.
+- `/clear`, `/text_parse_mode` and their buttons require the owner first, then
+  chat access. Confirmation handlers also check the stored requester.
+- Inline capture checks its stored destination separately. Inline queries
+  and bot membership updates have their own handlers and access rules.
+
+For the generic text route, `prepare_text` runs inside metrics and before
+access checks. It quietly drops irrelevant chatter and can return a public
+voice reanalysis hint when there is no voice to process. Both a real voice
+reply and a direct voice message require chat access before downloading audio.
 
 Authorization is evaluated before list or recipe state is read or mutated. For
 tenant-scoped service and storage operations, the tenant key is the Telegram

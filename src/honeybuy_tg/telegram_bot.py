@@ -195,6 +195,9 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     dispatcher.update.outer_middleware(isolation)
     dispatcher.message.middleware(MetricsMiddleware())
     dispatcher.callback_query.middleware(MetricsMiddleware())
+    dispatcher.message.middleware(input.prepare_text)
+    dispatcher.message.middleware(access.AccessMiddleware())
+    dispatcher.callback_query.middleware(access.AccessMiddleware())
     dispatcher.include_routers(
         inline.build_router(),
         commands.build_router(),

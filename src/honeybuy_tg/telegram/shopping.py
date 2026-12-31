@@ -27,9 +27,7 @@ from honeybuy_tg.parser import (
 from honeybuy_tg.storage import normalize_item_name
 from honeybuy_tg.telegram import callbacks, delivery, pages
 from honeybuy_tg.telegram.access import (
-    is_owner_user,
-    require_allowed,
-    require_allowed_callback,
+    Access,
 )
 from honeybuy_tg.telegram.commands import command_argument
 from honeybuy_tg.telegram.context import TelegramContext
@@ -527,20 +525,14 @@ async def apply_reply_context_command(
 
 
 async def list_items(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     await send_list(honeybuy, message)
 
 
 async def shop(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     await send_list(honeybuy, message, shop=True)
 
 
 async def add_item(message: Message, honeybuy: TelegramContext) -> None:
-    if message.from_user is None or not await require_allowed(honeybuy, message):
-        return
     name = command_argument(message.text, "/add")
     try:
         item = await honeybuy.service.add_item(
@@ -563,8 +555,6 @@ async def add_item(message: Message, honeybuy: TelegramContext) -> None:
 
 
 async def remove_item(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     name = command_argument(message.text, "/remove")
     try:
         removed = await honeybuy.service.remove_by_name(
@@ -585,8 +575,6 @@ async def remove_item(message: Message, honeybuy: TelegramContext) -> None:
 
 
 async def bought_item(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     name = command_argument(message.text, "/bought")
     try:
         bought = await honeybuy.service.mark_bought_by_name(
@@ -607,24 +595,12 @@ async def bought_item(message: Message, honeybuy: TelegramContext) -> None:
 
 
 async def clear_bought(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
     count = await honeybuy.service.clear_bought(chat_id=message.chat.id)
     record_shopping_action(action="clear_bought", source="command", count=count)
     await delivery.send(message, f"Cleared bought items: {count}")
 
 
-async def clear_active(message: Message, honeybuy: TelegramContext) -> None:
-    if message.from_user is None:
-        return
-    if not is_owner_user(
-        user_id=message.from_user.id,
-        username=message.from_user.username,
-        settings=honeybuy.settings,
-    ):
-        return
-    if not await require_allowed(honeybuy, message):
-        return
+async def clear_active(message: Message) -> None:
     await delivery.send(
         message,
         "Clear the whole active shopping list in this chat?",
@@ -635,8 +611,6 @@ async def clear_active(message: Message, honeybuy: TelegramContext) -> None:
 async def bought_callback(
     callback: CallbackQuery, honeybuy: TelegramContext, callback_data: callbacks.Bought
 ) -> None:
-    if not await require_allowed_callback(honeybuy, callback):
-        return
     item_id = callback_data.item_id
     item = await honeybuy.service.mark_bought_by_id(
         chat_id=callback.message.chat.id,
@@ -661,8 +635,6 @@ async def shop_bought_callback(
     honeybuy: TelegramContext,
     callback_data: callbacks.ShopBought,
 ) -> None:
-    if not await require_allowed_callback(honeybuy, callback):
-        return
     item_id = callback_data.item_id
     session = await honeybuy.storage.get_shop_session_items(
         chat_id=callback.message.chat.id,
@@ -693,8 +665,6 @@ async def shop_bought_callback(
 async def remove_callback(
     callback: CallbackQuery, honeybuy: TelegramContext, callback_data: callbacks.Remove
 ) -> None:
-    if not await require_allowed_callback(honeybuy, callback):
-        return
     item_id = callback_data.item_id
     item = await honeybuy.service.remove_by_id(
         chat_id=callback.message.chat.id,
@@ -717,18 +687,6 @@ async def clear_list_callback(
     honeybuy: TelegramContext,
     callback_data: callbacks.ClearList,
 ) -> None:
-    if not is_owner_user(
-        user_id=callback.from_user.id,
-        username=callback.from_user.username,
-        settings=honeybuy.settings,
-    ):
-        await delivery.ack(
-            callback, "Only the owner can clear the list", show_alert=True
-        )
-        return
-    if not await require_allowed_callback(honeybuy, callback):
-        return
-
     if callback_data.action == "cancel":
         await delivery.ack(callback, "Cancelled")
         await delivery.edit(callback.message, "Clear cancelled.")
@@ -748,9 +706,18 @@ def build_router() -> Router:
     router.message.register(remove_item, Command("remove"))
     router.message.register(bought_item, Command("bought"))
     router.message.register(clear_bought, Command("clear_bought"))
-    router.message.register(clear_active, Command("clear"))
+    router.message.register(
+        clear_active, Command("clear"), flags={"access": Access.OWNER}
+    )
     router.callback_query.register(bought_callback, callbacks.Bought.filter())
     router.callback_query.register(shop_bought_callback, callbacks.ShopBought.filter())
     router.callback_query.register(remove_callback, callbacks.Remove.filter())
-    router.callback_query.register(clear_list_callback, callbacks.ClearList.filter())
+    router.callback_query.register(
+        clear_list_callback,
+        callbacks.ClearList.filter(),
+        flags={
+            "access": Access.OWNER,
+            "owner_alert": "Only the owner can clear the list",
+        },
+    )
     return router

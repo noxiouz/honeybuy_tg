@@ -8,7 +8,7 @@ from aiogram.types import (
 )
 
 from honeybuy_tg.telegram import delivery
-from honeybuy_tg.telegram.access import is_owner_user, require_allowed
+from honeybuy_tg.telegram.access import Access, is_owner_user
 from honeybuy_tg.telegram.context import TelegramContext
 
 logger = logging.getLogger("honeybuy_tg.telegram_bot")
@@ -78,28 +78,15 @@ async def whoami(message: Message) -> None:
     )
 
 
-async def start(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
+async def start(message: Message) -> None:
     await delivery.send(message, help_text())
 
 
-async def help_command(message: Message, honeybuy: TelegramContext) -> None:
-    if not await require_allowed(honeybuy, message):
-        return
+async def help_command(message: Message) -> None:
     await delivery.send(message, help_text())
 
 
 async def authorize(message: Message, honeybuy: TelegramContext) -> None:
-    if message.from_user is None:
-        return
-    if not is_owner_user(
-        user_id=message.from_user.id,
-        username=message.from_user.username,
-        settings=honeybuy.settings,
-    ):
-        return
-
     await honeybuy.storage.authorize_chat(
         chat_id=message.chat.id,
         chat_type=message.chat.type,
@@ -112,8 +99,10 @@ async def authorize(message: Message, honeybuy: TelegramContext) -> None:
 def build_router() -> Router:
     router = Router(name="commands")
     router.my_chat_member.register(on_my_chat_member)
-    router.message.register(whoami, Command("whoami"))
+    router.message.register(whoami, Command("whoami"), flags={"access": Access.PUBLIC})
     router.message.register(start, Command("start"))
     router.message.register(help_command, Command("help"))
-    router.message.register(authorize, Command("authorize"))
+    router.message.register(
+        authorize, Command("authorize"), flags={"access": Access.BOOTSTRAP}
+    )
     return router
