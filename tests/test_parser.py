@@ -1,3 +1,5 @@
+import pytest
+
 from honeybuy_tg.parser import ParsedAction, parse_shopping_text
 
 
@@ -75,3 +77,73 @@ def test_local_parser_filters_filler_items():
         "хлеба",
         "мусорные пакеты",
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "action", "items"),
+    [
+        ("купи молоко и купи хлеб", ParsedAction.ADD_ITEMS, ("молоко", "хлеб")),
+        ("купить молоко, купить хлеб", ParsedAction.ADD_ITEMS, ("молоко", "хлеб")),
+        ("Купить молоко. Купить хлеб", ParsedAction.ADD_ITEMS, ("молоко", "хлеб")),
+        ("купить молоко купить хлеб", ParsedAction.ADD_ITEMS, ("молоко", "хлеб")),
+        ("купить молоко и ещё купить хлеб", ParsedAction.ADD_ITEMS, ("молоко", "хлеб")),
+        ("Купи молоко. А ещё купи хлеб", ParsedAction.ADD_ITEMS, ("молоко", "хлеб")),
+        (
+            "купи сыр и не забудь купить молоко",
+            ParsedAction.ADD_ITEMS,
+            ("сыр", "молоко"),
+        ),
+        ("купить купить хлеб", ParsedAction.ADD_ITEMS, ("хлеб",)),
+        ("добавь сыр и купи рис", ParsedAction.ADD_ITEMS, ("сыр", "рис")),
+        ("удали соль, убери сахар", ParsedAction.REMOVE_ITEMS, ("соль", "сахар")),
+        (
+            "купил сыр, купила рис и купили чай",
+            ParsedAction.MARK_BOUGHT,
+            ("сыр", "рис", "чай"),
+        ),
+        ("молоко купил и хлеб купила", ParsedAction.MARK_BOUGHT, ("молоко", "хлеб")),
+        ("buy milk and add bread", ParsedAction.ADD_ITEMS, ("milk", "bread")),
+        ("bought milk, bought tea", ParsedAction.MARK_BOUGHT, ("milk", "tea")),
+        (
+            "buy additives and buy butter",
+            ParsedAction.ADD_ITEMS,
+            ("additives", "butter"),
+        ),
+    ],
+)
+def test_same_action_chain_keeps_only_items_in_order(text, action, items):
+    parsed = parse_shopping_text(text)
+
+    assert parsed.action == action
+    assert parsed.items == items
+
+
+@pytest.mark.parametrize("default", [None, ParsedAction.ADD_ITEMS])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "купил молоко, купить хлеб",
+        "Купи хлеб, а молоко купил",
+        "купи молоко, хлеб не надо",
+        "buy milk and remove bread",
+        "купи молоко или купи хлеб",
+    ],
+)
+def test_ambiguous_actions_require_specific_clarification_even_for_voice_retry(
+    text, default
+):
+    parsed = parse_shopping_text(text, default_action=default)
+
+    assert not parsed.items
+    assert parsed.clarification_question
+    assert (
+        parsed.clarification_question
+        != parse_shopping_text("привет").clarification_question
+    )
+
+
+def test_do_not_forget_to_buy_is_a_positive_request():
+    parsed = parse_shopping_text("не забудь купить кофе")
+
+    assert parsed.action == ParsedAction.ADD_ITEMS
+    assert parsed.items == ("кофе",)

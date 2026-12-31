@@ -335,8 +335,10 @@ async def categorize_list_items(
 
 
 async def ask_for_clarification(message: Message, parsed: ParsedCommand) -> bool:
-    # Unknown commands still need the undo and bare voice item fallbacks.
-    if parsed.action == ParsedAction.UNKNOWN or not parsed.needs_confirmation:
+    # Only ordinary unknowns may fall through to undo and bare voice items.
+    if not parsed.ambiguous and (
+        parsed.action == ParsedAction.UNKNOWN or not parsed.needs_confirmation
+    ):
         return False
     question = (parsed.clarification_question or "").strip()
     await delivery.send(message, question or "What would you like me to do?")

@@ -20,6 +20,7 @@ from honeybuy_tg.metrics import (
 from honeybuy_tg.parser import (
     ParsedAction,
     ParsedCommand,
+    ambiguous_command,
     parse_shopping_text,
     parsed_command_from_ai,
 )
@@ -45,23 +46,27 @@ async def parse_text_command_with_ai_fallback(
     text_parser: ShoppingTextParser | None,
     default_action: ParsedAction | None = None,
 ) -> ParsedCommand:
-    ai_unknown: ParsedCommand | None = None
+    ai: ParsedCommand | None = None
     if text_parser is not None:
         try:
-            parsed = parsed_command_from_ai(await text_parser.parse(text))
-            if parsed.action != ParsedAction.UNKNOWN:
-                return parsed
-            ai_unknown = parsed
+            ai = parsed_command_from_ai(await text_parser.parse(text))
         except Exception:
             logger.exception("Failed to parse shopping text with AI")
-    local_parsed = parse_shopping_text(text, default_action=default_action)
-    if local_parsed.action != ParsedAction.UNKNOWN:
-        return local_parsed
-    if ai_unknown is not None and (
-        ai_unknown.needs_confirmation or ai_unknown.clarification_question
+
+    if ai and ai.action != ParsedAction.UNKNOWN and ai.needs_confirmation:
+        return ai
+    local = parse_shopping_text(text, default_action=default_action)
+    if local.ambiguous or local.repeated:
+        return local
+    if ai and ai.action != ParsedAction.UNKNOWN:
+        if default_action is None and local.action not in {ParsedAction.UNKNOWN, ai.action}:
+            return ambiguous_command()
+        return ai
+    if local.action == ParsedAction.UNKNOWN and ai and (
+        ai.needs_confirmation or ai.clarification_question
     ):
-        return ai_unknown
-    return local_parsed
+        return ai
+    return local
 
 
 def parse_bare_voice_items(text: str) -> ParsedCommand | None:

@@ -444,6 +444,25 @@ mention-only replies, voice transcripts, and voice reanalysis.
 An `unknown` action still follows TEXT-010, including explicit undo requests
 and the bare voice item list flow in VOICE-007.
 
+### TEXT-014 Repeated And Conflicting Shopping Commands
+
+The same rules apply to natural text and voice transcripts after recipe
+routing. A request for clarification under TEXT-013 still takes precedence.
+
+When explicit verbs repeat the same action, the bot processes all the items in
+order, even if the AI returns only part of the request or a different action.
+For example, `купить молоко и ещё купить хлеб` adds milk and bread,
+`купить купить хлеб` adds bread, and `молоко купил и хлеб купила` marks both
+items bought. The polite request `не забудь купить кофе` adds coffee.
+
+When the message mixes actions (`купил молоко, купить хлеб`), negates one
+(`купи молоко, хлеб не надо`), or offers a choice (`купи молоко или купи хлеб`),
+the bot asks for clarification in plain text. It does the same if the AI
+disagrees with a single explicit action, such as interpreting `купить молоко`
+as a purchase already made. Neither these requests nor speculative phrases
+such as `может быть купить молоко` may change the list, trigger undo, or
+create bare voice item buttons.
+
 ## Voice Input
 
 ### VOICE-001 Direct Voice Message

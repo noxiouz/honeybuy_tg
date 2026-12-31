@@ -139,17 +139,18 @@ Once text passes the gate, processing order is significant:
 2. If none matches and the text looks recipe-related, optionally ask the AI
    recipe-command parser.
 3. If it is not handled as a recipe, try the AI shopping parser when configured.
-4. On AI failure or an AI `unknown` result, try the deterministic shopping parser.
-5. If a recognized shopping action needs confirmation, send a plain-text
-   clarification and stop. This also prevents list deduplication and avoids
-   recording an action as successful.
-6. Resolve undo or pronoun-based reply context.
-7. Apply add, remove, bought, or show-list behavior.
-
-Shopping parsing is AI-first when an OpenAI key is configured. Recipe-command
-parsing is deterministic-first. An ordinary text parse that remains `unknown`
-is silently left unhandled; an explicit parsed clarification is mainly surfaced
-through voice handling.
+4. If the AI recognizes an action but requests confirmation, send a plain-text
+   clarification and stop.
+5. Check the deterministic parse. A repeated action supplies the complete item
+   list, even if the AI suggested a different action. Mixed, negated, alternative
+   or speculative commands require clarification. So does a conflict between
+   one explicit action and a confident AI result. These checks stop processing
+   before undo, list changes, voice buttons or a successful action event.
+6. Otherwise use the recognized AI action, falling back to the deterministic
+   parse on AI failure or an AI `unknown` result.
+7. Resolve undo or pronoun-based reply context.
+8. Apply add, remove, bought, or show-list behavior. Ordinary unknown text
+   without a matching reply-context action stays silent.
 
 The deterministic shopping parser recognizes selected Russian and English
 prefixes, bought suffixes, and show-list phrases. It splits item lists on commas
@@ -177,10 +178,12 @@ flowchart TD
     Transcribe --> TextLimit{Transcript within character limit?}
     TextLimit -- no --> Reject
     TextLimit -- yes --> Recipe[Try recipe command]
-    Recipe --> Parse[Parse shopping or reply-context command]
-    Parse --> Check{Recognized action needs confirmation?}
+    Recipe --> Parse[Parse shopping command]
+    Parse --> Check{Clarification required?}
     Check -- yes --> Ask[Ask for clarification without buttons]
-    Check -- no --> Bare{Bare or ambiguous item list?}
+    Check -- no --> Reply{Undo or pronoun reference?}
+    Reply -- yes --> Context[Handle reply context]
+    Reply -- no --> Bare{Bare item list?}
     Bare -- yes --> Confirm[Persist Buy / Bought / Cancel confirmation]
     Bare -- no --> Apply[Apply parsed action]
 ```

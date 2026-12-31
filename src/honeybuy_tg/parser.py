@@ -18,9 +18,12 @@ class ParsedCommand:
     items: tuple[str, ...] = ()
     needs_confirmation: bool = False
     clarification_question: str | None = None
+    ambiguous: bool = False
+    repeated: bool = False
 
 
 ADD_PREFIXES = (
+    "не забудь купить",
     "надо купить",
     "нужно купить",
     "купи",
@@ -52,6 +55,34 @@ BOUGHT_PREFIXES = (
     "bought",
 )
 
+BOUGHT_SUFFIXES = (
+    "куплено",
+    "куплены",
+    "куплен",
+    "куплена",
+    "купил",
+    "купила",
+    "купили",
+    "bought",
+)
+
+VERB_ACTIONS = {
+    **dict.fromkeys(ADD_PREFIXES, ParsedAction.ADD_ITEMS),
+    **dict.fromkeys(REMOVE_PREFIXES, ParsedAction.REMOVE_ITEMS),
+    **dict.fromkeys(BOUGHT_PREFIXES + BOUGHT_SUFFIXES, ParsedAction.MARK_BOUGHT),
+}
+COMMAND_VERB = re.compile(
+    r"(?<![^\s,;:.!?])("
+    + "|".join(sorted(VERB_ACTIONS, key=len, reverse=True))
+    + r")(?=$|[\s,;:.!?])"
+)
+AMBIGUOUS_ACTION = re.compile(
+    r"\b(?:не|not|don['’]t(?! forget\b)|или|or)\b|\b(?:может быть|maybe)[ ,]*$"
+)
+CHAIN_CONNECTOR = re.compile(
+    r"\b(?:и|and|[иа] еще|and don['’]t forget)$|, а$|^(?:и|and|а)\b"
+)
+
 SHOW_LIST_PHRASES = {
     "список",
     "покажи список",
@@ -81,6 +112,10 @@ def parse_shopping_text(
     if normalized in SHOW_LIST_PHRASES:
         return ParsedCommand(action=ParsedAction.SHOW_LIST)
 
+    chain = parse_command_chain(normalized)
+    if chain is not None:
+        return chain
+
     add_items = strip_prefix(normalized, ADD_PREFIXES)
     if add_items is not None:
         return items_command(ParsedAction.ADD_ITEMS, add_items)
@@ -93,26 +128,54 @@ def parse_shopping_text(
     if bought_items is not None:
         return items_command(ParsedAction.MARK_BOUGHT, bought_items)
 
-    bought_suffix = strip_suffix(
-        normalized,
-        (
-            "куплено",
-            "куплены",
-            "куплен",
-            "куплена",
-            "купил",
-            "купила",
-            "купили",
-            "bought",
-        ),
-    )
+    bought_suffix = strip_suffix(normalized, BOUGHT_SUFFIXES)
     if bought_suffix is not None:
         return items_command(ParsedAction.MARK_BOUGHT, bought_suffix)
 
-    if default_action is not None:
+    if default_action is not None and not COMMAND_VERB.search(normalized):
         return items_command(default_action, normalized)
 
     return unknown_command()
+
+
+def ambiguous_command() -> ParsedCommand:
+    return ParsedCommand(
+        action=ParsedAction.UNKNOWN,
+        needs_confirmation=True,
+        clarification_question="Please send one clear shopping action at a time.",
+        ambiguous=True,
+    )
+
+
+def parse_command_chain(text: str) -> ParsedCommand | None:
+    """Recognize repeated or conflicting instructions in normalized text."""
+    clauses = COMMAND_VERB.split(text)
+    verbs = clauses[1::2]
+    if not verbs:
+        return None
+
+    action = VERB_ACTIONS[verbs[0]]
+    fragments = clauses[::2]
+    if any(AMBIGUOUS_ACTION.search(part) for part in fragments) or any(
+        VERB_ACTIONS[v] != action for v in verbs
+    ):
+        return ambiguous_command()
+    if len(verbs) == 1:
+        return None
+
+    # Only parse chains starting with an explicit command or a bought suffix.
+    if clauses[0] and verbs[0] not in BOUGHT_SUFFIXES:
+        return None
+
+    parts = []
+    for part in fragments:
+        part = part.strip(" ,;:.!?")
+        part = CHAIN_CONNECTOR.sub("", part)
+        parts.append(strip_leading_filler(part.strip(" ,;:.!?")))
+    items = split_items(",".join(parts))
+    if not items:
+        return ambiguous_command()
+    return ParsedCommand(action=action, items=tuple(items), repeated=True)
 
 
 def normalize_text(text: str) -> str:
