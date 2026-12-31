@@ -176,6 +176,16 @@ Given a pending clear confirmation,
 when the owner cancels it,
 then the bot edits the message to say the clear was cancelled.
 
+### CALLBACK-001 Reject Invalid Buttons
+
+Given a button with malformed data or an inaccessible chat message,
+when the user taps it,
+then the bot answers the callback with an alert and changes no state.
+
+Chat buttons require an ordinary message with no inline message ID. A `Got`
+button can only update an item in that message’s shop session. Voice and
+recipe buttons cannot resolve each other’s pending confirmations.
+
 ## Cross-Chat Inline Capture
 
 ### INLINE-001 Personalized Eligible Destinations

@@ -216,7 +216,8 @@ sent to the optional categorizer; failures leave cached categories intact and
 render the rest without requiring the AI result.
 
 `/shop` persists a snapshot of item IDs, rendered text, category, and checked
-state for the Telegram message. Tapping `Got` performs two related updates:
+state for the Telegram message. Tapping `Got` first checks that the item
+belongs to the snapshot for that chat and message, then performs two updates:
 
 - transition the shopping item from active to bought when still possible;
 - mark the item checked in that particular shop-session snapshot.
@@ -227,9 +228,15 @@ reconciled with later list edits.
 
 ## Confirmations And Callback Safety
 
+Keyboards and handlers share aiogram `CallbackData` classes in
+`telegram/callbacks.py`. Item and confirmation IDs must be positive ASCII
+decimal integers without leading zeroes and fit in a signed 64-bit integer.
+Malformed buttons receive an alert. Chat actions require an accessible
+message and no inline message ID.
+
 Two flows use the `pending_confirmations` table:
 
-- ambiguous bare voice items store a JSON list;
+- ambiguous bare voice items require a nonempty JSON list of nonblank strings;
 - recipe overwrite requests store a typed JSON object with extracted recipe
   data and an expected target digest.
 

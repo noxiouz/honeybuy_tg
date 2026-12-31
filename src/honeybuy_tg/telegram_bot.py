@@ -91,19 +91,18 @@ from honeybuy_tg.storage import (
     normalize_item_name,
     recipe_state_digest,
 )
+from honeybuy_tg.telegram import callbacks
 from honeybuy_tg.telegram.isolation import ChatIsolation
 
 logger = logging.getLogger(__name__)
 
 LAST_ADDED_REFERENCE = "__last_added__"
 HANDLED_MESSAGE_REACTION = "👀"
-INLINE_CAPTURE_PREFIX = "inline_capture:"
 INLINE_CAPTURE_QUERY_MAX_CHARACTERS = 256
 INLINE_CAPTURE_RESULT_LIMIT = 50
 INLINE_CAPTURE_GROUP_CANDIDATE_LIMIT = 50
 INLINE_CAPTURE_PENDING_LIMIT = 100
 INLINE_CAPTURE_TTL = timedelta(minutes=5)
-INLINE_CAPTURE_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{20,48}")
 
 CONTEXT_ITEM_REFERENCES = {
     "это",
@@ -414,7 +413,7 @@ def build_shop_keyboard(
             [
                 InlineKeyboardButton(
                     text=f"Got: {item.name}",
-                    callback_data=f"shop_bought:{item.id}",
+                    callback_data=callbacks.ShopBought(item_id=item.id).pack(),
                 )
             ]
             for item in keyboard_items
@@ -440,7 +439,7 @@ def build_shop_session_keyboard(
             [
                 InlineKeyboardButton(
                     text=f"Got: {item_text}",
-                    callback_data=f"shop_bought:{item_id}",
+                    callback_data=callbacks.ShopBought(item_id=item_id).pack(),
                 )
             ]
         )
@@ -638,7 +637,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                     [
                         InlineKeyboardButton(
                             text="Confirm add",
-                            callback_data=f"{INLINE_CAPTURE_PREFIX}{token}",
+                            callback_data=callbacks.InlineCapture(token=token).pack(),
                         )
                     ]
                 ]
@@ -654,11 +653,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 [
                     InlineKeyboardButton(
                         text=f"Bought: {item.name}",
-                        callback_data=f"bought:{item.id}",
+                        callback_data=callbacks.Bought(item_id=item.id).pack(),
                     ),
                     InlineKeyboardButton(
                         text=f"Remove: {item.name}",
-                        callback_data=f"remove:{item.id}",
+                        callback_data=callbacks.Remove(item_id=item.id).pack(),
                     ),
                 ]
             )
@@ -693,15 +692,21 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 [
                     InlineKeyboardButton(
                         text="Buy",
-                        callback_data=f"voice_confirm:add:{confirmation_id}",
+                        callback_data=callbacks.VoiceConfirm(
+                            action="add", confirmation_id=confirmation_id
+                        ).pack(),
                     ),
                     InlineKeyboardButton(
                         text="Bought",
-                        callback_data=f"voice_confirm:bought:{confirmation_id}",
+                        callback_data=callbacks.VoiceConfirm(
+                            action="bought", confirmation_id=confirmation_id
+                        ).pack(),
                     ),
                     InlineKeyboardButton(
                         text="Cancel",
-                        callback_data=f"voice_confirm:cancel:{confirmation_id}",
+                        callback_data=callbacks.VoiceConfirm(
+                            action="cancel", confirmation_id=confirmation_id
+                        ).pack(),
                     ),
                 ]
             ]
@@ -719,7 +724,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 [
                     InlineKeyboardButton(
                         text=f"{prefix}{label}",
-                        callback_data=f"text_parse_mode:{mode}",
+                        callback_data=callbacks.TextParseMode(mode=mode).pack(),
                     )
                 ]
             )
@@ -731,11 +736,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 [
                     InlineKeyboardButton(
                         text="Clear list",
-                        callback_data="clear_list:confirm",
+                        callback_data=callbacks.ClearList(action="confirm").pack(),
                     ),
                     InlineKeyboardButton(
                         text="Cancel",
-                        callback_data="clear_list:cancel",
+                        callback_data=callbacks.ClearList(action="cancel").pack(),
                     ),
                 ]
             ]
@@ -747,11 +752,15 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 [
                     InlineKeyboardButton(
                         text="Replace recipe",
-                        callback_data=f"recipe_overwrite:confirm:{confirmation_id}",
+                        callback_data=callbacks.RecipeOverwrite(
+                            action="confirm", confirmation_id=confirmation_id
+                        ).pack(),
                     ),
                     InlineKeyboardButton(
                         text="Cancel",
-                        callback_data=f"recipe_overwrite:cancel:{confirmation_id}",
+                        callback_data=callbacks.RecipeOverwrite(
+                            action="cancel", confirmation_id=confirmation_id
+                        ).pack(),
                     ),
                 ]
             ]
@@ -1499,9 +1508,6 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         action: str,
         confirmation_id: int,
     ) -> None:
-        if callback.message is None:
-            await callback.answer("Missing message", show_alert=True)
-            return
         if not await require_allowed_callback(callback):
             return
 
@@ -1520,7 +1526,16 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             )
             return
 
-        items = tuple(json.loads(row["items_json"]))
+        try:
+            items = json.loads(row["items_json"])
+        except json.JSONDecodeError:
+            items = None
+        if not isinstance(items, list) or not items or not all(
+            isinstance(item, str) and item.strip() for item in items
+        ):
+            await callback.answer("Invalid voice confirmation", show_alert=True)
+            return
+
         if action == "cancel":
             resolved = await storage.resolve_pending_confirmation(
                 confirmation_id=confirmation_id,
@@ -1606,9 +1621,6 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         action: str,
         confirmation_id: int,
     ) -> None:
-        if callback.message is None:
-            await callback.answer("Missing message", show_alert=True)
-            return
         if not await require_allowed_callback(callback):
             return
 
@@ -2232,21 +2244,15 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                     status="ok",
                 )
 
-    @router.callback_query(F.data.startswith(INLINE_CAPTURE_PREFIX))
-    async def inline_capture_callback(callback: CallbackQuery, bot: Bot) -> None:
-        if (
-            callback.message is not None
-            or not callback.inline_message_id
-            or callback.data is None
-        ):
+    @router.callback_query(callbacks.InlineCapture.filter())
+    async def inline_capture_callback(
+        callback: CallbackQuery, bot: Bot, callback_data: callbacks.InlineCapture
+    ) -> None:
+        if callback.message is not None or not callback.inline_message_id:
             await callback.answer("Invalid inline confirmation", show_alert=True)
             return
 
-        token = callback.data.removeprefix(INLINE_CAPTURE_PREFIX)
-        if INLINE_CAPTURE_TOKEN_PATTERN.fullmatch(token) is None:
-            await callback.answer("Invalid inline confirmation", show_alert=True)
-            return
-
+        token = callback_data.token
         now = datetime.now(UTC)
         try:
             intent = await storage.get_inline_capture_intent(
@@ -2305,11 +2311,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             parse_mode=None,
         )
 
-    @router.callback_query(F.data.startswith("bought:"))
-    async def bought_callback(callback: CallbackQuery) -> None:
+    @router.callback_query(callbacks.Bought.filter())
+    async def bought_callback(
+        callback: CallbackQuery, callback_data: callbacks.Bought
+    ) -> None:
         if not await require_allowed_callback(callback):
             return
-        item_id = int(callback.data.split(":", 1)[1])
+        item_id = callback_data.item_id
         item = await service.mark_bought_by_id(
             chat_id=callback.message.chat.id,
             item_id=item_id,
@@ -2325,13 +2333,20 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 format_updated("Marked bought", [item] if item else [])
             )
 
-    @router.callback_query(F.data.startswith("shop_bought:"))
-    async def shop_bought_callback(callback: CallbackQuery) -> None:
+    @router.callback_query(callbacks.ShopBought.filter())
+    async def shop_bought_callback(
+        callback: CallbackQuery, callback_data: callbacks.ShopBought
+    ) -> None:
         if not await require_allowed_callback(callback):
             return
-        if callback.message is None or callback.data is None:
+        item_id = callback_data.item_id
+        session = await storage.get_shop_session_items(
+            chat_id=callback.message.chat.id,
+            message_id=callback.message.message_id,
+        )
+        if not any(row["item_id"] == item_id for row in session):
+            await callback.answer("Invalid shopping button", show_alert=True)
             return
-        item_id = int(callback.data.split(":", 1)[1])
         item = await service.mark_bought_by_id(
             chat_id=callback.message.chat.id,
             item_id=item_id,
@@ -2350,11 +2365,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         await callback.answer(f"Got: {item.name}" if item else "Already updated")
         await refresh_shop_message(callback.message)
 
-    @router.callback_query(F.data.startswith("remove:"))
-    async def remove_callback(callback: CallbackQuery) -> None:
+    @router.callback_query(callbacks.Remove.filter())
+    async def remove_callback(
+        callback: CallbackQuery, callback_data: callbacks.Remove
+    ) -> None:
         if not await require_allowed_callback(callback):
             return
-        item_id = int(callback.data.split(":", 1)[1])
+        item_id = callback_data.item_id
         item = await service.remove_by_id(
             chat_id=callback.message.chat.id,
             item_id=item_id,
@@ -2370,41 +2387,30 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 format_updated("Removed", [item] if item else [])
             )
 
-    @router.callback_query(F.data.startswith("voice_confirm:"))
-    async def voice_confirm_callback(callback: CallbackQuery) -> None:
-        if callback.data is None:
-            return
-        _, action, raw_confirmation_id = callback.data.split(":", 2)
+    @router.callback_query(callbacks.VoiceConfirm.filter())
+    async def voice_confirm_callback(
+        callback: CallbackQuery, callback_data: callbacks.VoiceConfirm
+    ) -> None:
         await apply_voice_confirmation(
             callback=callback,
-            action=action,
-            confirmation_id=int(raw_confirmation_id),
+            action=callback_data.action,
+            confirmation_id=callback_data.confirmation_id,
         )
 
-    @router.callback_query(F.data.startswith("recipe_overwrite:"))
-    async def recipe_overwrite_callback(callback: CallbackQuery) -> None:
-        if callback.data is None:
-            return
-        parts = callback.data.split(":")
-        if len(parts) != 3:
-            await callback.answer("Invalid recipe confirmation", show_alert=True)
-            return
-        _, action, raw_confirmation_id = parts
-        try:
-            confirmation_id = int(raw_confirmation_id)
-        except ValueError:
-            await callback.answer("Invalid recipe confirmation", show_alert=True)
-            return
+    @router.callback_query(callbacks.RecipeOverwrite.filter())
+    async def recipe_overwrite_callback(
+        callback: CallbackQuery, callback_data: callbacks.RecipeOverwrite
+    ) -> None:
         await apply_recipe_overwrite_confirmation(
             callback=callback,
-            action=action,
-            confirmation_id=confirmation_id,
+            action=callback_data.action,
+            confirmation_id=callback_data.confirmation_id,
         )
 
-    @router.callback_query(F.data.startswith("text_parse_mode:"))
-    async def text_parse_mode_callback(callback: CallbackQuery) -> None:
-        if callback.data is None or callback.message is None:
-            return
+    @router.callback_query(callbacks.TextParseMode.filter())
+    async def text_parse_mode_callback(
+        callback: CallbackQuery, callback_data: callbacks.TextParseMode
+    ) -> None:
         if not is_owner_user(
             user_id=callback.from_user.id,
             username=callback.from_user.username,
@@ -2415,10 +2421,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         if not await require_allowed_callback(callback):
             return
 
-        _, mode = callback.data.split(":", 1)
-        if mode not in {"off", "mention", "all"}:
-            await callback.answer("Unknown mode", show_alert=True)
-            return
+        mode = callback_data.mode
         current_mode = await get_effective_text_parse_mode(
             storage=storage,
             chat_id=callback.message.chat.id,
@@ -2439,10 +2442,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         )
         await callback.answer("Updated")
 
-    @router.callback_query(F.data.startswith("clear_list:"))
-    async def clear_list_callback(callback: CallbackQuery) -> None:
-        if callback.data is None or callback.message is None:
-            return
+    @router.callback_query(callbacks.ClearList.filter())
+    async def clear_list_callback(
+        callback: CallbackQuery, callback_data: callbacks.ClearList
+    ) -> None:
         if not is_owner_user(
             user_id=callback.from_user.id,
             username=callback.from_user.username,
@@ -2453,13 +2456,9 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         if not await require_allowed_callback(callback):
             return
 
-        _, action = callback.data.split(":", 1)
-        if action == "cancel":
+        if callback_data.action == "cancel":
             await callback.message.edit_text("Clear cancelled.")
             await callback.answer("Cancelled")
-            return
-        if action != "confirm":
-            await callback.answer("Unknown action", show_alert=True)
             return
 
         count = await service.clear_active(chat_id=callback.message.chat.id)
@@ -2467,8 +2466,19 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         await callback.message.edit_text(f"Cleared active shopping items: {count}")
         await callback.answer("Cleared")
 
+    @router.callback_query()
+    async def invalid_callback(callback: CallbackQuery) -> None:
+        prefix = (callback.data or "").partition(":")[0]
+        error = {
+            "inline_capture": "Invalid inline confirmation",
+            "recipe_overwrite": "Invalid recipe confirmation",
+            "text_parse_mode": "Unknown mode",
+        }.get(prefix, "Unknown action")
+        await callback.answer(error, show_alert=True)
+
     async def require_allowed_callback(callback: CallbackQuery) -> bool:
-        if callback.message is None:
+        if not isinstance(callback.message, Message) or callback.inline_message_id is not None:
+            await callback.answer("Invalid message", show_alert=True)
             return False
         if callback.message.chat.type != "private" and await storage.is_chat_authorized(
             callback.message.chat.id
