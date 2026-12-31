@@ -46,6 +46,14 @@ The bot accepts:
 - AI-backed features may be unavailable when `OPENAI_API_KEY` is not configured;
   deterministic local behavior must continue to work.
 
+### CHAT-001 Concurrent Updates Share The Destination Chat
+
+Given a list operation is still running,
+when another member sends a command, taps a chat button, or confirms an inline
+addition for the same chat,
+then the next operation waits its turn. An inline confirmation is acknowledged
+before it waits. Other chats can continue processing requests.
+
 ## Access And Chat Authorization
 
 ### AUTH-001 Owner Can Use Private Chat

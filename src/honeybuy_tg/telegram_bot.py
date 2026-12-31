@@ -91,6 +91,7 @@ from honeybuy_tg.storage import (
     normalize_item_name,
     recipe_state_digest,
 )
+from honeybuy_tg.telegram.isolation import ChatIsolation
 
 logger = logging.getLogger(__name__)
 
@@ -505,6 +506,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             "OPENAI_API_KEY is configured, but ffmpeg is missing; "
             "voice messages will not work until ffmpeg is installed"
         )
+    isolation = ChatIsolation()
     router = Router()
 
     async def is_allowed_message(message: Message) -> bool:
@@ -2283,14 +2285,15 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 requester_username=callback.from_user.username,
             )
 
-        if not await requester_still_has_access(target_chat_id, target_kind):
-            return
+        async with isolation.lock_for(target_chat_id):
+            if not await requester_still_has_access(target_chat_id, target_kind):
+                return
 
-        item = await service.apply_inline_capture(
-            token=token,
-            requester_id=callback.from_user.id,
-            pre_apply_guard=requester_still_has_access,
-        )
+            item = await service.apply_inline_capture(
+                token=token,
+                requester_id=callback.from_user.id,
+                pre_apply_guard=requester_still_has_access,
+            )
         if item is None:
             return
 
@@ -2486,6 +2489,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     router.message.middleware(MetricsMiddleware())
     router.callback_query.middleware(MetricsMiddleware())
     dispatcher = Dispatcher()
+    dispatcher.update.outer_middleware(isolation)
     dispatcher.include_router(router)
     return dispatcher
 

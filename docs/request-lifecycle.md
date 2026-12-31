@@ -5,6 +5,18 @@ All Telegram routing is assembled in `build_dispatcher` in
 registered before the generic voice and text handlers, followed by callback
 handlers. A metrics middleware wraps messages and callbacks at the router.
 
+## Concurrent Updates
+
+Each dispatcher serializes messages, chat callbacks and bot membership updates
+by chat ID across all senders. The outer middleware uses aiogram’s event chat.
+Updates without a chat, including inline queries, bypass that lock.
+
+For inline confirmations the handler resolves a live requester-bound intent,
+acknowledges the callback and then takes the destination chat’s lock. Both
+access checks, normalization and atomic apply run under that lock. The card
+edit runs after release. Idle locks are reclaimed when no holder or waiter
+remains. This coordination is local to one dispatcher.
+
 ## Access Control
 
 The configured owner is identified by a matching `OWNER_USER_ID` or a

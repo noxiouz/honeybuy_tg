@@ -3835,3 +3835,72 @@ async def test_bot_identity_cached_for_text_and_addressed_commands(tmp_path):
     assert {item.name for item in await storage.list_items(chat_id=1)} == {"молоко", "хлеб"}
     assert "user_id=42" in sent_message_texts(session)[-1]
     assert sum(isinstance(request, GetMe) for request in session.requests) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["message", "callback", "inline"])
+async def test_chat_isolation_serializes_by_destination(monkeypatch, tmp_path, kind):
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+    await authorize_inline_group(storage, session, chat_id=-1001, title="Household")
+    group = {"chat_id": -1001, "chat_type": "supergroup"}
+    first = make_text_update("/add milk", user_id=7, **group)
+    if kind == "message":
+        second = make_text_update("/add eggs", update_id=2, message_id=11, **group)
+    elif kind == "callback":
+        item = await storage.add_item(chat_id=-1001, name="eggs", created_by=7)
+        second = make_inline_callback_update(
+            f"bought:{item.id}", inline_message_id=None, with_message=True
+        )
+        payload = second.model_dump(by_alias=True, exclude_none=True)
+        payload["callback_query"]["message"]["chat"] = {"id": -1001, "type": "supergroup"}
+        first, second = Update.model_validate(payload), first
+    else:
+        await dispatcher.feed_update(bot, make_inline_query_update("eggs", update_id=2))
+        result = inline_result_for_destination(inline_answers(session)[0], "Household")
+        second = make_inline_callback_update(inline_result_callback_data(result))
+        acknowledged = asyncio.Event()
+        request = session.make_request
+
+        async def observe_ack(bot, method, timeout=None):
+            result = await request(bot, method, timeout)
+            if isinstance(method, AnswerCallbackQuery):
+                acknowledged.set()
+            return result
+
+        monkeypatch.setattr(session, "make_request", observe_ack)
+
+    entered, release, started = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    operation = "mark_item_bought" if kind == "callback" else "add_item"
+    original = getattr(storage, operation)
+
+    async def pause_first_write(**kwargs):
+        if kwargs["chat_id"] == -1001 and not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await original(**kwargs)
+
+    async def contend():
+        started.set()
+        await dispatcher.feed_update(bot, second)
+
+    monkeypatch.setattr(storage, operation, pause_first_write)
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        tasks.create_task(dispatcher.feed_update(bot, first))
+        await entered.wait()
+        contender = tasks.create_task(contend())
+        await started.wait()
+        if kind == "inline":
+            await acknowledged.wait()
+        # The requester's private chat must progress while the group is busy.
+        private = make_text_update("/add bread", update_id=4, chat_id=42)
+        await dispatcher.feed_update(bot, private)
+        assert [item.name for item in await storage.list_items(chat_id=42)] == ["bread"]
+        if kind == "inline":
+            assert len(callback_answers(session)) == 1
+        assert not contender.done()
+        before = await storage.list_items(chat_id=-1001)
+        assert [item.name for item in before] == (["eggs"] if kind == "callback" else [])
+        release.set()
+
+    after = await storage.list_items(chat_id=-1001)
+    assert {item.name for item in after} == ({"milk"} if kind == "callback" else {"milk", "eggs"})
