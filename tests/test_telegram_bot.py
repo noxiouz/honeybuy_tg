@@ -17,7 +17,7 @@ from aiogram.methods import (
     SendMessage,
     SetMessageReaction,
 )
-from aiogram.types import Chat, File, Message, ResultChatMemberUnion, Update, User
+from aiogram.types import BotFullInfo, Chat, File, Message, ResultChatMemberUnion, Update
 from pydantic import TypeAdapter
 import pytest
 
@@ -83,11 +83,23 @@ class FakeTelegramSession(BaseSession):
                 reply_markup=method.reply_markup,
             )
         if isinstance(method, GetMe):
-            return User(
+            return BotFullInfo(
                 id=999,
                 is_bot=True,
                 first_name="Honeybuy",
                 username="HoneyBuyBot",
+                can_join_groups=True,
+                can_read_all_group_messages=True,
+                supports_guest_queries=False,
+                supports_inline_queries=True,
+                needs_inline_query_location=False,
+                can_connect_to_business=False,
+                has_main_web_app=False,
+                has_topics_enabled=False,
+                allows_users_to_create_topics=False,
+                has_topic_sidebar=False,
+                can_manage_bots=False,
+                supports_join_request_queries=False,
             )
         if isinstance(method, GetFile):
             return File(
@@ -165,6 +177,7 @@ def make_chat_member(*, status, user_id):
                 "can_post_stories": False,
                 "can_edit_stories": False,
                 "can_delete_stories": False,
+                "can_send_welcome_messages": False,
             }
         )
     elif normalized_status == "restricted":
@@ -181,6 +194,7 @@ def make_chat_member(*, status, user_id):
                 "can_send_polls": False,
                 "can_send_other_messages": False,
                 "can_add_web_page_previews": False,
+                "can_react_to_messages": False,
                 "can_edit_tag": False,
                 "can_change_info": False,
                 "can_invite_users": False,
