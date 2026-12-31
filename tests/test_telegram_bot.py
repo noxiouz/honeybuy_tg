@@ -3819,3 +3819,19 @@ def test_shop_session_keyboard_keeps_refreshed_category_order():
         ("shop_bought:3", "Got: Cucumber"),
         ("shop_bought:2", "Got: Milk"),
     ]
+
+
+@pytest.mark.asyncio
+async def test_bot_identity_cached_for_text_and_addressed_commands(tmp_path):
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+    for number, text in enumerate(
+        ["@HoneyBuyBot купи молоко", "@HoneyBuyBot купи хлеб", "/whoami@HoneyBuyBot"],
+        start=1,
+    ):
+        await dispatcher.feed_update(
+            bot, make_text_update(text, update_id=number, message_id=number)
+        )
+
+    assert {item.name for item in await storage.list_items(chat_id=1)} == {"молоко", "хлеб"}
+    assert "user_id=42" in sent_message_texts(session)[-1]
+    assert sum(isinstance(request, GetMe) for request in session.requests) == 1

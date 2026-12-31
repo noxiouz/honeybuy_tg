@@ -604,7 +604,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         if target_kind not in {"group", "supergroup"}:
             return False
         try:
-            bot_user_id = (await bot.get_me()).id
+            bot_user_id = (await bot.me()).id
         except Exception:
             return False
         return await has_inline_group_capability(
@@ -1796,7 +1796,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         group_chats = await storage.list_authorized_group_chats()
         if group_chats:
             try:
-                bot_user_id = (await bot.get_me()).id
+                bot_user_id = (await bot.me()).id
             except Exception:
                 bot_user_id = None
             if bot_user_id is not None:
@@ -2145,7 +2145,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
 
     @router.message(F.text)
     async def text_message(message: Message, bot: Bot) -> None:
-        bot_user = await bot.get_me()
+        bot_user = await bot.me()
         text_parse_mode = await get_effective_text_parse_mode(
             storage=storage,
             chat_id=message.chat.id,
