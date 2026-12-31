@@ -2,6 +2,7 @@ from html import escape
 from unittest.mock import AsyncMock
 
 from aiogram.exceptions import (
+    ClientDecodeError,
     TelegramBadRequest,
     TelegramForbiddenError,
     TelegramNetworkError,
@@ -14,6 +15,7 @@ import pytest
 from tests import test_telegram_bot as tg
 
 pytestmark = pytest.mark.asyncio
+DECODE_SENTINEL = "private-response-content"
 
 
 def fail_requests(monkeypatch, session, method_type, error, message, times=1):
@@ -24,6 +26,8 @@ def fail_requests(monkeypatch, session, method_type, error, message, times=1):
         if isinstance(method, method_type) and times:
             times -= 1
             session.requests.append(method)
+            if error is ClientDecodeError:
+                raise ClientDecodeError(message, ValueError("invalid JSON"), DECODE_SENTINEL)
             if error is TelegramRetryAfter:
                 raise error(method=method, message=message, retry_after=0)
             raise error(method=method, message=message)
@@ -140,8 +144,34 @@ async def test_voice_confirmation_delivery(
         assert tracked["item_ids"] == str(item.id)
 
 
-async def test_voice_send_timeout_does_not_report_processing_failure(
-    tmp_path, monkeypatch
+def assert_response_private(storage, caplog):
+    with storage.connect() as db:
+        events = [tuple(row) for row in db.execute("SELECT * FROM events")]
+    assert DECODE_SENTINEL not in repr(events)
+    assert DECODE_SENTINEL not in caplog.text
+
+
+@pytest.mark.parametrize("method", [AnswerCallbackQuery, EditMessageText])
+async def test_voice_confirmation_decode_failure(tmp_path, monkeypatch, caplog, method):
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    pending = await storage.create_pending_confirmation(
+        chat_id=1, user_id=42, source_message_id=9, items_json='["milk"]'
+    )
+    fail_requests(monkeypatch, session, method, ClientDecodeError, "decode failed")
+
+    await dispatcher.feed_update(bot, callback(f"voice_confirm:add:{pending}", 10))
+
+    assert [item.name for item in await storage.list_items(chat_id=1)] == ["milk"]
+    assert len(tg.callback_answers(session)) == 1
+    (edit,) = [m for m in session.requests if isinstance(m, EditMessageText)]
+    assert edit.message_id == 10 and "milk" in edit.text
+    assert not tg.sent_message_texts(session)
+    assert_response_private(storage, caplog)
+
+
+@pytest.mark.parametrize("error", [TelegramNetworkError, ClientDecodeError])
+async def test_voice_send_failure_does_not_report_processing_failure(
+    tmp_path, monkeypatch, caplog, error
 ):
     tg.install_routing_fakes(
         monkeypatch,
@@ -160,7 +190,7 @@ async def test_voice_send_timeout_does_not_report_processing_failure(
     storage, dispatcher, session, bot = await tg.build_inline_test_context(
         tmp_path, openai_api_key="test"
     )
-    fail_requests(monkeypatch, session, SendMessage, TelegramNetworkError, "timeout")
+    fail_requests(monkeypatch, session, SendMessage, error, "send failed")
     voice = Voice(file_id="voice", file_unique_id="one", duration=1)
     message = tg.make_text_update("").message.model_copy(
         update={"text": None, "voice": voice}
@@ -168,6 +198,7 @@ async def test_voice_send_timeout_does_not_report_processing_failure(
     await dispatcher.feed_update(bot, Update(update_id=1, message=message))
 
     assert [item.name for item in await storage.list_items(chat_id=1)] == ["молоко"]
+    assert_response_private(storage, caplog)
     (result,) = tg.sent_message_texts(session)
     assert "молоко" in result
 

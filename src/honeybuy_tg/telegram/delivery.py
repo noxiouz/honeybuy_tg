@@ -5,6 +5,7 @@ import logging
 
 from aiogram import Bot
 from aiogram.exceptions import (
+    ClientDecodeError,
     TelegramAPIError,
     TelegramBadRequest,
     TelegramNetworkError,
@@ -42,18 +43,18 @@ async def _request[T](method: TelegramMethod[T]) -> T:
     return await method
 
 
-def _log_failure(error: TelegramAPIError) -> None:
-    # API descriptions may include private text or destination identifiers.
+def _log_failure(method: TelegramMethod, error: TelegramAPIError | ClientDecodeError) -> None:
+    # Decode errors include the raw response, which can contain private data.
     logger.warning(
-        "Telegram %s failed (%s)", type(error.method).__name__, type(error).__name__
+        "Telegram %s failed (%s)", type(method).__name__, type(error).__name__
     )
 
 
 async def _deliver[T](method: TelegramMethod[T]) -> T | None:
     try:
         return await _request(method)
-    except TelegramAPIError as error:
-        _log_failure(error)
+    except (TelegramAPIError, ClientDecodeError) as error:
+        _log_failure(method, error)
         return None
 
 
@@ -62,7 +63,7 @@ async def _edit(
 ) -> Message | bool | None:
     try:
         return await _request(method)
-    except TelegramAPIError as error:
+    except (TelegramAPIError, ClientDecodeError) as error:
         if isinstance(error, (TelegramBadRequest, TelegramNotFound)):
             reason = error.message.casefold()
             if "message is not modified" in reason:
@@ -74,7 +75,7 @@ async def _edit(
                 return await send(
                     fallback, method.text, reply_markup=method.reply_markup
                 )
-        _log_failure(error)
+        _log_failure(method, error)
         return None
 
 
