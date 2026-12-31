@@ -206,3 +206,48 @@ async def test_callback_metrics_bound_unknown_payloads(tmp_path, monkeypatch):
         "callback",
         "callback:bought",
     ]
+
+
+@pytest.mark.parametrize(
+    ("prefix", "status"), [("bought", "bought"), ("remove", "removed")]
+)
+@pytest.mark.parametrize(
+    ("chat_id", "user_id", "denial"),
+    [(7, 7, "Not allowed"), (-5, 42, "Chat is not authorized"), (-6, 7, None)],
+)
+async def test_item_button_chat_access(
+    tmp_path, prefix, status, chat_id, user_id, denial
+):
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+    await storage.authorize_chat(
+        chat_id=-6, chat_type="supergroup", title="Home", authorized_by=42
+    )
+    item = await storage.add_item(chat_id=chat_id, name="milk", created_by=user_id)
+    private = await storage.add_item(chat_id=42, name="milk", created_by=42)
+
+    await dispatcher.feed_update(
+        bot, callback(f"{prefix}:{item.id}", chat_id=chat_id, user_id=user_id)
+    )
+
+    [answer] = callback_answers(session)
+    if denial:
+        assert answer.text == denial and answer.show_alert
+        assert session.requests == [answer]
+        assert await storage.list_items(chat_id=chat_id) == [item]
+    else:
+        updated = await storage.get_item(chat_id=chat_id, item_id=item.id)
+        assert updated.status.value == status
+        await dispatcher.feed_update(
+            bot,
+            callback(
+                f"{prefix}:{private.id}",
+                chat_id=chat_id,
+                user_id=user_id,
+                query_id="foreign",
+            ),
+        )
+        assert [a.callback_query_id for a in callback_answers(session)] == [
+            "tap",
+            "foreign",
+        ]
+    assert await storage.list_items(chat_id=42) == [private]

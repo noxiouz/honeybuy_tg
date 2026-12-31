@@ -3907,6 +3907,78 @@ async def test_chat_isolation_serializes_by_destination(monkeypatch, tmp_path, k
 
 
 @pytest.mark.asyncio
+async def test_router_public_commands_and_group_owner_policies(tmp_path):
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+
+    async def send(text, user_id=42):
+        await dispatcher.feed_update(
+            bot, make_text_update(text, chat_id=-101, chat_type="group", user_id=user_id)
+        )
+
+    await send("/whoami", 7)
+    await send("/reanalyze", 7)
+    await send("/authorize", 7)
+    assert not await storage.is_chat_authorized(-101)
+    assert sent_message_texts(session) == [
+        "user_id=7\nchat_id=-101\nchat_type=group",
+        "Reply to a voice message and mention me.",
+    ]
+    await send("/clear")
+    await send("/text_parse_mode off")
+    assert sent_message_texts(session)[2:] == [
+        "Chat is not authorized yet. Send /authorize first."
+    ] * 2
+    await send("/authorize")
+    assert await storage.is_chat_authorized(-101)
+    await send("/clear", 7)
+    await send("/text_parse_mode off", 7)
+    assert sent_message_texts(session)[4:] == ["Chat authorized."]
+    assert await storage.get_chat_text_parse_mode(chat_id=-101) is None
+    await send("/clear")
+    await send("/text_parse_mode off")
+    assert "Clear the whole active shopping list" in sent_message_texts(session)[5]
+    assert await storage.get_chat_text_parse_mode(chat_id=-101) == "off"
+
+
+@pytest.mark.asyncio
+async def test_router_dispatchers_keep_separate_storage(tmp_path):
+    first, dispatcher, _, bot = await build_inline_test_context(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    second, other_dispatcher, _, other_bot = await build_inline_test_context(other)
+
+    await dispatcher.feed_update(bot, make_text_update("/add eggs"))
+    await other_dispatcher.feed_update(other_bot, make_text_update("/add milk"))
+    assert [item.name for item in await first.list_items(chat_id=1)] == ["eggs"]
+    assert [item.name for item in await second.list_items(chat_id=1)] == ["milk"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", [False, True])
+async def test_router_unauthorized_voice_never_downloads(monkeypatch, tmp_path, reply):
+    storage, dispatcher, session, bot, *_ = await build_routing_test_context(monkeypatch, tmp_path)
+    voice = {"file_id": "audio", "file_unique_id": "unique", "duration": 5}
+    update = make_text_update("/reanalyze", user_id=7).model_dump(by_alias=True, exclude_none=True)
+    message = update["message"]
+    source = message.copy() if reply else message
+    source.pop("text")
+    source["voice"] = voice
+    if reply:
+        source["message_id"] = 9
+        message["reply_to_message"] = source
+
+    await dispatcher.feed_update(bot, Update.model_validate(update))
+
+    assert not any(
+        isinstance(request, GetFile | SendMessage | SetMessageReaction)
+        for request in session.requests
+    )
+    with storage.connect() as db:
+        event = db.execute("SELECT status, error FROM events").fetchone()
+    assert tuple(event) == ("ignored", "unauthorized_user")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("context", ["untracked", "external", "other_chat"])
 async def test_undo_only_uses_latest_added_without_a_reply(tmp_path, context):
     storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
