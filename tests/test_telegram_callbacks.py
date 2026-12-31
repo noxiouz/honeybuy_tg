@@ -1,3 +1,5 @@
+from unittest.mock import Mock
+
 import pytest
 from aiogram.types import Update
 
@@ -185,3 +187,22 @@ async def test_owner_buttons_in_authorized_group(tmp_path, data):
         assert not await storage.list_items(chat_id=-5)
     else:
         assert await storage.get_chat_text_parse_mode(chat_id=-5) == "off"
+
+
+async def test_callback_metrics_bound_unknown_payloads(tmp_path, monkeypatch):
+    counter = Mock()
+    monkeypatch.setattr("honeybuy_tg.metrics.TELEGRAM_MESSAGES", counter)
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+    item = await storage.add_item(chat_id=42, name="milk", created_by=42)
+    payloads = ["private-text", "arbitrary-prefix:123", f"bought:{item.id}"]
+
+    for index, data in enumerate(payloads, start=1):
+        await dispatcher.feed_update(bot, callback(data, query_id=str(index)))
+        assert counter.labels.return_value.inc.call_count == index
+        assert len(callback_answers(session)) == index
+
+    assert [call.kwargs["kind"] for call in counter.labels.call_args_list] == [
+        "callback",
+        "callback",
+        "callback:bought",
+    ]

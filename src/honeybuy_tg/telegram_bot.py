@@ -166,8 +166,9 @@ class MetricsMiddleware(BaseMiddleware):
 
 def telegram_event_kind(event: TelegramObject) -> str:
     if isinstance(event, CallbackQuery):
-        if event.data:
-            return f"callback:{event.data.split(':', 1)[0]}"
+        prefix = (event.data or "").partition(":")[0]
+        if prefix in callbacks.KNOWN_PREFIXES:
+            return f"callback:{prefix}"
         return "callback"
     if isinstance(event, Message):
         if event.voice:

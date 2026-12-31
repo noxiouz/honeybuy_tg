@@ -50,3 +50,18 @@ class ClearList(CallbackData, prefix="clear_list"):
 
 class InlineCapture(CallbackData, prefix="inline_capture"):
     token: str = Field(pattern=r"^[A-Za-z0-9_-]{20,48}$")
+
+
+KNOWN_PREFIXES = frozenset(
+    callback.__prefix__
+    for callback in (
+        Bought,
+        Remove,
+        ShopBought,
+        VoiceConfirm,
+        RecipeOverwrite,
+        TextParseMode,
+        ClearList,
+        InlineCapture,
+    )
+)
