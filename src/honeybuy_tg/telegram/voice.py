@@ -31,6 +31,7 @@ from honeybuy_tg.telegram.shopping import (
     answer_item_result,
     apply_parsed_command,
     apply_reply_context_command,
+    ask_for_clarification,
 )
 
 logger = logging.getLogger("honeybuy_tg.telegram_bot")
@@ -331,6 +332,8 @@ async def process_voice_source(
             return
 
         parsed = await parse_text_with_ai_fallback(honeybuy, transcript)
+        if await ask_for_clarification(command_message, parsed):
+            return
         handled_reply_context = await apply_reply_context_command(
             honeybuy,
             message=command_message,
@@ -367,6 +370,8 @@ async def process_voice_source(
                     transcript,
                     default_action=ParsedAction.ADD_ITEMS,
                 )
+                if await ask_for_clarification(command_message, candidate):
+                    return
             else:
                 candidate = parse_bare_voice_items(transcript)
             if candidate is not None and candidate.items:

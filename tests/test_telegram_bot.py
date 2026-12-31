@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 import json
 import re
 import sqlite3
+from unittest.mock import AsyncMock
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
@@ -4021,3 +4022,143 @@ async def test_undo_only_uses_latest_added_without_a_reply(tmp_path, context):
         bot, make_text_update("отмени", update_id=5, message_id=109)
     )
     assert await storage.list_items(chat_id=1) == []
+
+
+def make_routing_voice_update(monkeypatch, transcript, *, reanalyze=False, reply_text=None):
+    async def transcribe(self, path):
+        return transcript
+
+    async def convert(*, source_path, webm_path):
+        webm_path.write_bytes(source_path.read_bytes())
+
+    monkeypatch.setattr(FailFastExternalAdapter, "transcribe", transcribe)
+    monkeypatch.setattr("honeybuy_tg.telegram_bot.convert_voice_to_webm", convert)
+    update = make_text_update("/reanalyze", reply_text=reply_text).model_dump(
+        by_alias=True, exclude_none=True
+    )
+    message = update["message"]
+    source = message.copy() if reanalyze else message
+    source.pop("text")
+    source["voice"] = {"file_id": "audio", "file_unique_id": "unique", "duration": 5}
+    if reanalyze:
+        source["message_id"] = 9
+        message["reply_to_message"] = source
+    return Update.model_validate(update)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "source,text,action,items",
+    [
+        ("text", "buy bread", "add_items", ["bread"]),
+        ("text", "remove milk", "remove_items", ["milk"]),
+        ("text", "bought milk", "mark_bought", ["milk"]),
+        ("text", "show list", "show_list", []),
+        ("reply", "это куплено", "mark_bought", ["это"]),
+        ("text", "previous addition", "remove_items", ["__last_added__"]),
+        ("mention", "buy bread", "add_items", ["bread"]),
+        ("voice_reply", "это куплено", "mark_bought", ["это"]),
+        ("reanalyze", "buy bread", "add_items", ["bread"]),
+    ],
+)
+async def test_ai_confirmation_precedes_shopping_actions(
+    monkeypatch, tmp_path, source, text, action, items
+):
+    if source == "mention":
+        update = make_text_update("@HoneyBuyBot", reply_text=text)
+    elif source == "voice_reply":
+        update = make_routing_voice_update(monkeypatch, text, reply_text="Added milk")
+    elif source == "reanalyze":
+        update = make_routing_voice_update(monkeypatch, text, reanalyze=True)
+    else:
+        update = make_text_update(text, reply_text="Added milk" if source == "reply" else None)
+    question = None if action == "show_list" else "Confirm <milk> & bread?"
+    storage, dispatcher, session, bot, trace, *_ = await build_routing_test_context(
+        monkeypatch,
+        tmp_path,
+        shopping_response={
+            "action": action,
+            "items": items,
+            "needs_confirmation": True,
+            "clarification_question": question,
+        },
+    )
+    milk = await storage.add_item(chat_id=1, name="milk", created_by=42)
+    if action == "show_list":
+        # Rendering a list can deduplicate active items.
+        await storage.add_item(chat_id=1, name="milk", created_by=42)
+    before = await storage.list_items(chat_id=1)
+    if source in {"reply", "voice_reply"} or items == ["__last_added__"]:
+        await storage.save_bot_message(
+            chat_id=1, message_id=9, kind="added", item_ids=str(milk.id)
+        )
+
+    await dispatcher.feed_update(bot, update)
+
+    assert ("shopping", text) in trace
+    assert await storage.list_items(chat_id=1) == before
+    answer, = [req for req in session.requests if isinstance(req, SendMessage)]
+    assert answer.parse_mode is None
+    assert answer.reply_markup is None
+    assert answer.text.strip()
+    if question:
+        assert question in answer.text
+    assert await storage.get_bot_message(chat_id=1, message_id=session.next_message_id) is None
+    with storage.connect() as db:
+        assert not db.execute("SELECT 1 FROM events WHERE status = 'ok'").fetchone()
+
+
+@pytest.mark.asyncio
+async def test_ai_confirmation_unknown_preserves_undo_and_bare_voice(monkeypatch, tmp_path):
+    voice = make_routing_voice_update(monkeypatch, "яйца и масло")
+    storage, dispatcher, session, bot, *_ = await build_routing_test_context(
+        monkeypatch,
+        tmp_path,
+        shopping_response={
+            "action": "unknown",
+            "items": [],
+            "needs_confirmation": True,
+            "clarification_question": None,
+        },
+    )
+    await dispatcher.feed_update(bot, make_text_update("/add milk", message_id=7))
+    assert await storage.list_items(chat_id=1)
+    await dispatcher.feed_update(bot, make_text_update("отмени", message_id=8, update_id=2))
+    assert await storage.list_items(chat_id=1) == []
+
+    session.requests.clear()
+    await dispatcher.feed_update(bot, voice)
+    answer, = [req for req in session.requests if isinstance(req, SendMessage)]
+    assert "яйца, масло" in answer.text
+    assert [button.text for button in answer.reply_markup.inline_keyboard[0]] == [
+        "Buy", "Bought", "Cancel"
+    ]
+    assert await storage.list_items(chat_id=1) == []
+
+
+@pytest.mark.asyncio
+async def test_ai_confirmation_on_voice_retry_skips_bare_item_buttons(monkeypatch, tmp_path):
+    voice = make_routing_voice_update(monkeypatch, "milk")
+    storage, dispatcher, session, bot, _, _, parser = await build_routing_test_context(
+        monkeypatch, tmp_path
+    )
+    question = "Which <milk>?"
+    parser.parse = AsyncMock(side_effect=[
+        parser.response,  # Unknown on the first pass.
+        {
+            "action": "add_items",
+            "items": ["milk"],
+            "needs_confirmation": True,
+            "clarification_question": question,
+        },
+    ])
+
+    await dispatcher.feed_update(bot, voice)
+
+    answer, = [req for req in session.requests if isinstance(req, SendMessage)]
+    assert answer.text == question
+    assert answer.parse_mode is None
+    assert answer.reply_markup is None
+    assert await storage.list_items(chat_id=1) == []
+    with storage.connect() as db:
+        assert not db.execute("SELECT 1 FROM pending_confirmations").fetchone()

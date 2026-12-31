@@ -25,6 +25,7 @@ from honeybuy_tg.telegram.recipes import apply_recipe_command
 from honeybuy_tg.telegram.shopping import (
     apply_parsed_command,
     apply_reply_context_command,
+    ask_for_clarification,
 )
 from honeybuy_tg.telegram.voice import (
     VoiceSourceMessage,
@@ -229,13 +230,12 @@ async def text_message(
         )
         return
     parsed = await parse_text_with_ai_fallback(honeybuy, parsed_text)
-    handled_reply_context = await apply_reply_context_command(
+    if await ask_for_clarification(message, parsed) or await apply_reply_context_command(
         honeybuy,
         message=message,
         parsed=parsed,
         text=parsed_text,
-    )
-    if handled_reply_context:
+    ):
         await react_to_handled_messages(
             bot=bot,
             command_message=message,

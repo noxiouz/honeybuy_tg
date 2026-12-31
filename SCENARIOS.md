@@ -433,6 +433,17 @@ then the bot returns control to shopping routing.
 The bot answers `I do not know recipe: ...` only after it has a positive recipe
 reuse request with an extracted recipe name.
 
+### TEXT-013 Shopping AI Requests Clarification
+
+When the shopping AI identifies an action but sets `needs_confirmation` to
+`true`, the bot asks its clarification question in plain text or supplies a
+default question. It stops before resolving reply context, changing items,
+showing the list, or creating confirmation buttons. This applies to text,
+mention-only replies, voice transcripts, and voice reanalysis.
+
+An `unknown` action still follows TEXT-010, including explicit undo requests
+and the bare voice item list flow in VOICE-007.
+
 ## Voice Input
 
 ### VOICE-001 Direct Voice Message

@@ -137,10 +137,12 @@ Once text passes the gate, processing order is significant:
 2. If none matches and the text looks recipe-related, optionally ask the AI
    recipe-command parser.
 3. If it is not handled as a recipe, try the AI shopping parser when configured.
-4. On AI failure, or an AI `unknown` result in the applicable fallback case,
-   use the deterministic shopping parser.
-5. Resolve undo or pronoun-based reply context.
-6. Apply add, remove, bought, or show-list behavior.
+4. On AI failure or an AI `unknown` result, try the deterministic shopping parser.
+5. If a recognized shopping action needs confirmation, send a plain-text
+   clarification and stop. This also prevents list deduplication and avoids
+   recording an action as successful.
+6. Resolve undo or pronoun-based reply context.
+7. Apply add, remove, bought, or show-list behavior.
 
 Shopping parsing is AI-first when an OpenAI key is configured. Recipe-command
 parsing is deterministic-first. An ordinary text parse that remains `unknown`
@@ -174,7 +176,9 @@ flowchart TD
     TextLimit -- no --> Reject
     TextLimit -- yes --> Recipe[Try recipe command]
     Recipe --> Parse[Parse shopping or reply-context command]
-    Parse --> Bare{Bare or ambiguous item list?}
+    Parse --> Check{Recognized action needs confirmation?}
+    Check -- yes --> Ask[Ask for clarification without buttons]
+    Check -- no --> Bare{Bare or ambiguous item list?}
     Bare -- yes --> Confirm[Persist Buy / Bought / Cancel confirmation]
     Bare -- no --> Apply[Apply parsed action]
 ```
@@ -182,6 +186,9 @@ flowchart TD
 The configured pre-transcription checks are duration and Telegram-reported file
 size. Transcript length is checked after the paid transcription request. The
 temporary audio files are removed on scope exit.
+
+The same clarification check applies if the first parse is unknown and the
+bot retries with a default add action to identify candidate items.
 
 A transcript such as `яйца и масло` has plausible items but no safe action. The
 bot stores a pending confirmation and offers `Buy`, `Bought`, and `Cancel`.

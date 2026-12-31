@@ -332,6 +332,15 @@ async def categorize_list_items(
     return categories_by_item_id
 
 
+async def ask_for_clarification(message: Message, parsed: ParsedCommand) -> bool:
+    # Unknown commands still need the undo and bare voice item fallbacks.
+    if parsed.action == ParsedAction.UNKNOWN or not parsed.needs_confirmation:
+        return False
+    question = (parsed.clarification_question or "").strip()
+    await delivery.send(message, question or "What would you like me to do?")
+    return True
+
+
 async def apply_parsed_command(
     honeybuy: TelegramContext,
     message: Message,
