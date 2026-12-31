@@ -248,6 +248,22 @@ async def test_bot_message_lookup(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_same_second_latest_added_uses_last_save_in_chat(tmp_path, monkeypatch):
+    storage = Storage(tmp_path / "test.sqlite3")
+    await storage.init()
+    monkeypatch.setattr("honeybuy_tg.storage.utc_now", lambda: "2026-01-01T12:00:00+00:00")
+
+    await storage.save_bot_message(chat_id=1, message_id=50, kind="added", item_ids="1")
+    await storage.save_bot_message(chat_id=1, message_id=101, kind="added", item_ids="2")
+    await storage.save_bot_message(chat_id=1, message_id=50, kind="added", item_ids="3,4")
+    await storage.save_bot_message(chat_id=2, message_id=50, kind="added", item_ids="5")
+    await storage.save_bot_message(chat_id=1, message_id=102, kind="list", item_ids="6")
+
+    latest = await storage.get_latest_bot_message(chat_id=1, kind="added")
+    assert (latest["message_id"], latest["item_ids"]) == (50, "3,4")
+
+
+@pytest.mark.asyncio
 async def test_recipe_lifecycle(tmp_path):
     storage = Storage(tmp_path / "test.sqlite3")
     await storage.init()

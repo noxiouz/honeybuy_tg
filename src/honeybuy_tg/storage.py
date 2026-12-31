@@ -1319,7 +1319,8 @@ class Storage:
                 """
                 SELECT * FROM bot_messages
                 WHERE chat_id = ? AND kind = ?
-                ORDER BY created_at DESC, message_id DESC
+                -- INSERT OR REPLACE gives edits a fresh rowid even for older messages.
+                ORDER BY created_at DESC, rowid DESC
                 LIMIT 1
                 """,
                 (chat_id, kind),

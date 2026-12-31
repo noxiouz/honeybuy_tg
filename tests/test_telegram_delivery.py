@@ -391,6 +391,39 @@ async def test_voice_add_pages_track_only_visible_items(tmp_path):
     assert sorted(shown) == sorted(item.id for item in items)
 
 
+async def test_same_second_undo_targets_last_delivered_voice_page(tmp_path, monkeypatch):
+    import json
+
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    monkeypatch.setattr("honeybuy_tg.storage.utc_now", lambda: "2026-01-01T12:00:00+00:00")
+    await dispatcher.feed_update(bot, tg.make_text_update("/add milk"))
+    assert session.next_message_id > 50
+    session.requests.clear()
+
+    names = [f"product {i:02d} " + "a" * 95 for i in range(45)]
+    pending = await storage.create_pending_confirmation(
+        chat_id=1, user_id=42, source_message_id=9, items_json=json.dumps(names)
+    )
+    fail_requests(monkeypatch, session, SendMessage, TelegramNetworkError, "timeout")
+    await dispatcher.feed_update(bot, callback(f"voice_confirm:add:{pending}", 50))
+
+    (edit,) = [m for m in session.requests if isinstance(m, EditMessageText)]
+    assert edit.message_id == 50
+    (continuation,) = tg.sent_message_texts(session)
+    unseen = {name for name in names if name in continuation}
+    assert unseen and unseen < set(names)
+    assert set(names) - unseen == {name for name in names if name in edit.text}
+
+    await dispatcher.feed_update(
+        bot, tg.make_text_update("отмени", update_id=3, message_id=102)
+    )
+
+    remaining = {item.name for item in await storage.list_items(chat_id=1)}
+    assert remaining == {"milk"} | unseen
+    latest = await storage.get_latest_bot_message(chat_id=1, kind="added")
+    assert latest["message_id"] == 50
+
+
 async def test_shop_button_limit_and_refresh_on_later_page(tmp_path):
     storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
     names = {}
