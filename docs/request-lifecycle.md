@@ -1,9 +1,12 @@
 # Request Lifecycle
 
 All Telegram routing is assembled in `build_dispatcher` in
-[`telegram_bot.py`](../src/honeybuy_tg/telegram_bot.py). Command handlers are
-registered before the generic voice and text handlers, followed by callback
-handlers. A metrics middleware wraps messages and callbacks at the router.
+[`telegram_bot.py`](../src/honeybuy_tg/telegram_bot.py). Every dispatcher
+gets fresh routers and provides a `TelegramContext` to handlers through the
+`honeybuy` workflow data key. All commands precede `F.voice`, then `F.text`.
+Typed callbacks including inline capture precede the invalid-button fallback.
+Dispatcher-level inner middleware records metrics once per matched message
+or callback, including requests rejected by the handler's access checks.
 
 ## Concurrent Updates
 

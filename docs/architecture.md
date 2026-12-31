@@ -4,7 +4,7 @@
 
 Honeybuy's request-serving runtime is a single Python process. Aiogram
 long-polls Telegram and
-dispatches updates to handlers built inside `build_dispatcher`. The handlers
+dispatches updates through routers assembled by `build_dispatcher`. The handlers
 authorize the request, call domain or infrastructure helpers, persist state in
 SQLite, and send or edit Telegram messages.
 
@@ -14,7 +14,7 @@ flowchart LR
     Telegram --> Router[aiogram dispatcher and router]
 
     subgraph Process[Honeybuy process]
-        Router --> Handlers[telegram_bot handlers]
+        Router --> Handlers[Telegram handlers]
         Handlers --> Service[ShoppingListService]
         Handlers --> Formatting[formatting]
         Handlers --> Context[auth, settings, confirmations, sessions]
@@ -86,7 +86,11 @@ for the manual procedure.
 | --- | --- | --- |
 | `app.py` | Bot composition and database-only maintenance commands | `main` |
 | `config.py` | Environment parsing, defaults, and owner validation | `Settings`, `load_settings` |
-| `telegram_bot.py` | Aiogram routes, access checks, inline queries and callbacks, dependency construction, reply context, Telegram I/O, and voice conversion | `build_dispatcher`, `run_bot` |
+| `telegram_bot.py` | Dispatcher composition, polling, metrics, and voice conversion | `build_dispatcher`, `run_bot` |
+| `telegram/context.py` | Dependencies shared by one dispatcher's handlers | `TelegramContext` |
+| `telegram/commands.py`, `shopping.py`, `recipes.py`, `inline.py`, `voice.py`, `input.py` | Feature routers, callback handlers, and reply context | `build_router`, `build_settings_router` |
+| `telegram/access.py`, `isolation.py` | User and chat access checks, per-chat serialization | `require_allowed`, `require_allowed_callback`, `ChatIsolation` |
+| `telegram/callbacks.py`, `delivery.py`, `pages.py` | Callback data, Telegram I/O, and pagination | Typed callback filters, `send`, `edit`, `ack` |
 | `service.py` | Shopping and recipe use cases, inline-item normalization, identity matching, backfill, and deduplication | `ShoppingListService` |
 | `storage.py` | Concrete SQLite repository, expiring inline intents, and transaction-level invariants | `Storage` |
 | `migrations.py` | Schema definition and `PRAGMA user_version` migration | `run_migrations`, `migrate_database_path` |
@@ -97,10 +101,12 @@ for the manual procedure.
 | `formatting.py` | Pure user-facing list, recipe, and checklist rendering | `format_items`, `format_shop_session` |
 | `metrics.py` | Prometheus counters, gauges, and timing helpers | `start_metrics_exporter`, recording helpers |
 
-`telegram_bot.py` is deliberately broader than a thin controller. It constructs
-all optional OpenAI clients, creates the service, defines handler-local helpers,
-and talks directly to `Storage` for state coupled to Telegram delivery. Domain
-shopping and recipe operations go through `ShoppingListService`.
+Each call to `build_dispatcher` constructs fresh routers, optional AI adapters,
+a service and a chat lock registry. It supplies these dependencies through
+aiogram workflow data as `honeybuy: TelegramContext`. The key `storage` is
+reserved for aiogram's own storage. Handlers use `honeybuy.storage` directly
+for state coupled to Telegram delivery and `honeybuy.service` for shopping
+and recipe operations.
 
 ## Dependency Direction
 
@@ -110,6 +116,7 @@ The primary dependency chain is:
 entrypoints
   -> app
     -> telegram_bot
+      -> telegram routers
       -> service
         -> storage
           -> migrations
@@ -132,8 +139,9 @@ allows the domain and persistence behavior to be exercised without a live bot.
 
 ### Telegram
 
-Aiogram supplies updates and Bot API calls. Command and callback handlers live
-inside `build_dispatcher`, while `set_bot_commands` publishes the command menu.
+Aiogram supplies updates and Bot API calls. The feature modules under
+[`telegram/`](../src/honeybuy_tg/telegram/) register module-level handlers on
+fresh routers. `set_bot_commands` publishes the command menu.
 The runtime uses long polling; group delivery of ordinary voice messages depends
 on BotFather privacy-mode configuration.
 
@@ -218,7 +226,7 @@ in [Ingestion And Recipes](ingestion-and-recipes.md).
 
 ## Where To Make A Change
 
-- Add a slash command or callback: register it in `build_dispatcher`, update
+- Add a slash command or callback: register it in its feature router, update
   `set_bot_commands` and `help_text` where appropriate, then add Telegram tests.
 - Add a shopping intent: extend `ParsedAction`, deterministic parsing, AI
   response schema/prompt, and `apply_parsed_command` together.

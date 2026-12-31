@@ -93,8 +93,9 @@ stores state locally in SQLite.
 - `parser`: deterministic local command parsing.
 - `ai`: OpenAI clients for text parsing, transcription, recipe extraction,
   recipe commands, category selection, and item normalization.
-- `telegram_bot`: Telegram routing, auth guards, inline destination/capability
-  checks, handlers, callbacks, and message context handling.
+- `telegram_bot`: dispatcher composition, polling, metrics and voice conversion.
+- `telegram/`: per-dispatcher routers and context, access checks, chat isolation,
+  inline capture, callbacks, reply context, pagination and Telegram delivery.
 - `formatting`: user-facing Telegram message formatting.
 - `metrics`: Prometheus counters, histograms, and exporter startup.
 - `deploy`: bot systemd service and environment template for manual operation.

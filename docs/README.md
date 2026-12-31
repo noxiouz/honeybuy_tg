@@ -65,7 +65,8 @@ src/honeybuy_tg/
   __main__.py       python -m entrypoint
   app.py            bot startup and database-only maintenance commands
   config.py         environment-backed settings and validation
-  telegram_bot.py   aiogram composition root, routes, callbacks, voice I/O
+  telegram_bot.py   aiogram composition, polling, voice conversion
+  telegram/         routers, access checks, isolation, callbacks and delivery
   service.py        shopping and recipe domain orchestration
   storage.py        SQLite repository and persistence rules
   migrations.py     schema version and migrations
@@ -87,8 +88,8 @@ PLAN.md              project status and backlog
 
 The code is intentionally small and optimized for one household bot process:
 
-- `build_dispatcher` in `telegram_bot.py` is both the delivery adapter and the
-  composition root. Its handlers call `ShoppingListService` for domain actions
+- `build_dispatcher` in `telegram_bot.py` injects a `TelegramContext` into
+  handlers in `telegram/`. They call `ShoppingListService` for domain actions
   and `Storage` directly for transport-related state such as authorization,
   caches, confirmations, events, and message context.
 - `Storage` exposes `async` methods but uses synchronous `sqlite3` calls and

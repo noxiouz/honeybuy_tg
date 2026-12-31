@@ -24,7 +24,7 @@ equivalent to an import feature.
 
 There is no `/import` or `/save_recipe` slash command. A recipe-learning request
 is ordinary natural text or a voice transcript handled by `apply_recipe_command`
-in [`telegram_bot.py`](../src/honeybuy_tg/telegram_bot.py).
+in [`telegram/recipes.py`](../src/honeybuy_tg/telegram/recipes.py).
 
 For typed text, the chat's natural-text mode still applies. With the default
 `TEXT_PARSE_MODE=mention`, a request must mention the bot, for example:
