@@ -15,7 +15,6 @@ from tempfile import TemporaryDirectory
 
 from aiogram import BaseMiddleware, Bot, Dispatcher, F, Router
 from aiogram.enums import ChatMemberStatus
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import (
     BotCommand,
@@ -28,7 +27,6 @@ from aiogram.types import (
     InlineQueryResultArticle,
     InputTextMessageContent,
     Message,
-    ReactionTypeEmoji,
     TelegramObject,
 )
 
@@ -91,7 +89,7 @@ from honeybuy_tg.storage import (
     normalize_item_name,
     recipe_state_digest,
 )
-from honeybuy_tg.telegram import callbacks
+from honeybuy_tg.telegram import callbacks, delivery
 from honeybuy_tg.telegram.isolation import ChatIsolation
 
 logger = logging.getLogger(__name__)
@@ -547,7 +545,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             username=message.from_user.username,
             settings=settings,
         ):
-            await message.answer("Chat is not authorized yet. Send /authorize first.")
+            await delivery.send(message, "Chat is not authorized yet. Send /authorize first.")
         return False
 
     async def has_inline_group_capability(
@@ -616,7 +614,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         )
 
     async def answer_empty_inline_query(inline_query: InlineQuery) -> None:
-        await inline_query.answer([], is_personal=True, cache_time=0)
+        await delivery.answer_inline(inline_query, [])
 
     def inline_capture_result(
         *,
@@ -677,14 +675,28 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             )
             for row in session_items
         ]
-        try:
-            await message.edit_text(
-                format_shop_session(shop_items),
-                reply_markup=build_shop_session_keyboard(shop_items),
-            )
-        except TelegramBadRequest as error:
-            if "message is not modified" not in str(error):
-                raise
+        sent = await delivery.edit(
+            message,
+            format_shop_session(shop_items),
+            reply_markup=build_shop_session_keyboard(shop_items),
+        )
+        if sent is None or sent.message_id == message.message_id:
+            return
+        await storage.create_shop_session(
+            chat_id=message.chat.id,
+            message_id=sent.message_id,
+            items=[
+                (row["item_id"], row["item_text"], row["category"])
+                for row in session_items
+            ],
+            checked_item_ids={row["item_id"] for row in session_items if row["checked"]},
+        )
+        await storage.save_bot_message(
+            chat_id=message.chat.id,
+            message_id=sent.message_id,
+            kind="shop",
+            item_ids=",".join(str(row["item_id"]) for row in session_items),
+        )
 
     def voice_confirmation_keyboard(confirmation_id: int) -> InlineKeyboardMarkup:
         return InlineKeyboardMarkup(
@@ -768,11 +780,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
 
     async def save_item_result_message(
         *,
-        message: Message,
+        message: Message | None,
         kind: str,
         items: list[ShoppingItem],
     ) -> None:
-        if not items:
+        if message is None or not items:
             return
         await storage.save_bot_message(
             chat_id=message.chat.id,
@@ -790,7 +802,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         source: str,
         items: list[ShoppingItem],
     ) -> None:
-        sent = await message.answer(text)
+        sent = await delivery.send(message, text)
         record_shopping_action(action=action, source=source, count=len(items))
         await save_item_result_message(message=sent, kind=kind, items=items)
 
@@ -819,7 +831,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 ensure_ascii=False,
             ),
         )
-        await message.answer(
+        await delivery.send(
+            message,
             f"Recipe already exists: {existing_recipe.name}\n"
             f"Replace it with {extracted_recipe.name}?",
             reply_markup=recipe_overwrite_keyboard(confirmation_id),
@@ -875,26 +888,30 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                     user_id=message.from_user.id,
                 )
             except RecipeAliasConflictError as error:
-                await message.answer(
+                await delivery.send(
+                    message,
                     f"Alias already points to recipe: {error.recipe.name}"
                 )
                 return True
             except ValueError:
-                await message.answer("Usage: /recipe_alias pancakes = breakfast")
+                await delivery.send(message, "Usage: /recipe_alias pancakes = breakfast")
                 return True
             if recipe is None:
-                await message.answer(
+                await delivery.send(
+                    message,
                     f"I do not know recipe: {alias_request.recipe_name}"
                 )
                 return True
-            await message.answer(
+            await delivery.send(
+                message,
                 f"Saved alias for {recipe.name}: {alias_request.alias}"
             )
             return True
 
         if learn_request is not None:
             if recipe_extractor is None:
-                await message.answer(
+                await delivery.send(
+                    message,
                     "Recipe learning needs OPENAI_API_KEY because the recipe must be "
                     "converted into ingredients."
                 )
@@ -920,7 +937,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
                 return True
             except RecipeAliasConflictError as error:
-                await message.answer(
+                await delivery.send(
+                    message,
                     f"Recipe name conflicts with alias: {error.alias}\n"
                     f"Alias already points to recipe: {error.recipe.name}"
                 )
@@ -936,7 +954,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                     status="error",
                     error=str(error),
                 )
-                await message.answer(
+                await delivery.send(
+                    message,
                     "I could not learn that recipe.\n\n"
                     "Try a public recipe link, or paste the recipe text."
                 )
@@ -958,7 +977,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 ),
                 status="ok",
             )
-            await message.answer(format_recipe_saved(recipe))
+            await delivery.send(message, format_recipe_saved(recipe))
             return True
 
         if add_request is None:
@@ -966,7 +985,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
 
         recipe = await service.get_recipe(chat_id=message.chat.id, name=add_request.name)
         if recipe is None:
-            await message.answer(
+            await delivery.send(
+                message,
                 f"I do not know recipe: {add_request.name}\n\n"
                 "Teach it first: выучи солянка https://... or paste the recipe text."
             )
@@ -994,7 +1014,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     async def send_list(message: Message) -> None:
         items = await service.list_active_deduplicated(chat_id=message.chat.id)
         categories_by_item_id = await categorize_list_items(items)
-        sent = await message.answer(
+        sent = await delivery.send(
+            message,
             format_items(
                 items,
                 categories_by_item_id=categories_by_item_id,
@@ -1002,6 +1023,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             ),
             parse_mode="HTML",
         )
+        if sent is None:
+            return
         await storage.save_bot_message(
             chat_id=message.chat.id,
             message_id=sent.message_id,
@@ -1114,12 +1137,12 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
 
         if parsed.action == ParsedAction.SHOW_LIST:
             if transcript:
-                await message.answer(f"Transcript: {transcript}")
+                await delivery.send(message, f"Transcript: {transcript}")
             await send_list(message)
             return
 
         clarification = parsed.clarification_question or "I did not understand that."
-        await message.answer(prefix + clarification)
+        await delivery.send(message, prefix + clarification)
 
     async def update_items_from_ids(
         *,
@@ -1185,11 +1208,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                     kind="added",
                 )
             if row is None or row["kind"] != "added":
-                await message.answer("I do not know which added items to undo.")
+                await delivery.send(message, "I do not know which added items to undo.")
                 return True
             item_ids = parse_item_ids(row["item_ids"])
             if not item_ids:
-                await message.answer("That message has no tracked shopping items.")
+                await delivery.send(message, "That message has no tracked shopping items.")
                 return True
             await update_items_from_ids(
                 message=message,
@@ -1211,15 +1234,16 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             message_id=target_reply.message_id,
         )
         if row is None:
-            await message.answer("I cannot map that reply to shopping-list items.")
+            await delivery.send(message, "I cannot map that reply to shopping-list items.")
             return True
 
         item_ids = parse_item_ids(row["item_ids"])
         if not item_ids:
-            await message.answer("That message has no tracked shopping items.")
+            await delivery.send(message, "That message has no tracked shopping items.")
             return True
         if row["kind"] != "added" and len(item_ids) > 1:
-            await message.answer(
+            await delivery.send(
+                message,
                 "That message has multiple items. Reply with the exact item name."
             )
             return True
@@ -1250,7 +1274,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             ),
             items_json=json.dumps(list(items), ensure_ascii=False),
         )
-        await message.answer(
+        await delivery.send(
+            message,
             "Transcript: "
             f"{transcript}\n\n"
             "I found these items: "
@@ -1282,11 +1307,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         chat = getattr(source_message, "chat", None)
         chat_id = chat.id if chat is not None else fallback_chat_id
         try:
-            await bot.set_message_reaction(
-                chat_id=chat_id,
-                message_id=message_id,
-                reaction=[ReactionTypeEmoji(emoji=HANDLED_MESSAGE_REACTION)],
-            )
+            await delivery.react(bot, chat_id, message_id, HANDLED_MESSAGE_REACTION)
         except Exception:
             logger.warning(
                 "Telegram rejected handled-message reaction chat_id=%s message_id=%s",
@@ -1350,7 +1371,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 command_message.from_user.id,
             )
             record_voice_rejection("duration_limit")
-            await command_message.answer(
+            await delivery.send(
+                command_message,
                 "Voice message is too long. "
                 f"Limit: {settings.max_voice_duration_seconds} seconds."
             )
@@ -1365,7 +1387,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 command_message.from_user.id,
             )
             record_voice_rejection("file_size_limit")
-            await command_message.answer(
+            await delivery.send(
+                command_message,
                 "Voice message file is too large. "
                 f"Limit: {settings.max_voice_file_size_bytes // 1_000_000} MB."
             )
@@ -1373,7 +1396,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         if transcriber is None:
             logger.info("Rejecting voice message because OPENAI_API_KEY is missing")
             record_voice_rejection("openai_api_key_missing")
-            await command_message.answer(
+            await delivery.send(
+                command_message,
                 "OPENAI_API_KEY is not configured for voice messages."
             )
             return
@@ -1405,7 +1429,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                     command_message.from_user.id,
                 )
                 record_voice_rejection("transcript_length_limit")
-                await command_message.answer(
+                await delivery.send(
+                    command_message,
                     "Transcribed text is too long. "
                     f"Limit: {settings.max_transcript_characters} characters."
                 )
@@ -1498,9 +1523,9 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 error=str(error),
             )
             if "ffmpeg" in str(error):
-                await command_message.answer(str(error))
+                await delivery.send(command_message, str(error))
                 return
-            await command_message.answer("Could not process the voice message.")
+            await delivery.send(command_message, "Could not process the voice message.")
 
     async def apply_voice_confirmation(
         *,
@@ -1516,12 +1541,14 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             chat_id=callback.message.chat.id,
         )
         if row is None:
-            await callback.answer(
+            await delivery.ack(
+                callback,
                 "This confirmation is no longer active", show_alert=True
             )
             return
         if row["user_id"] != callback.from_user.id:
-            await callback.answer(
+            await delivery.ack(
+                callback,
                 "Only the requester can confirm this", show_alert=True
             )
             return
@@ -1533,7 +1560,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         if not isinstance(items, list) or not items or not all(
             isinstance(item, str) and item.strip() for item in items
         ):
-            await callback.answer("Invalid voice confirmation", show_alert=True)
+            await delivery.ack(callback, "Invalid voice confirmation", show_alert=True)
             return
 
         if action == "cancel":
@@ -1543,12 +1570,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 status="cancelled",
             )
             if not resolved:
-                await callback.answer(
+                await delivery.ack(
+                    callback,
                     "This confirmation is no longer active", show_alert=True
                 )
                 return
-            await callback.message.edit_text("Cancelled.")
-            await callback.answer("Cancelled")
+            await delivery.ack(callback, "Cancelled")
+            await delivery.edit(callback.message, "Cancelled.")
             return
 
         if action == "add":
@@ -1558,7 +1586,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 status="confirmed_add",
             )
             if not resolved:
-                await callback.answer(
+                await delivery.ack(
+                    callback,
                     "This confirmation is no longer active", show_alert=True
                 )
                 return
@@ -1570,14 +1599,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
                 for item in items
             ]
-            await callback.message.edit_text(format_updated("Added", added))
             record_shopping_action(action="add", source="voice_confirmation", count=len(added))
-            await save_item_result_message(
-                message=callback.message,
-                kind="added",
-                items=added,
-            )
-            await callback.answer("Added")
+            await delivery.ack(callback, "Added")
+            sent = await delivery.edit(callback.message, format_updated("Added", added))
+            await save_item_result_message(message=sent, kind="added", items=added)
             return
 
         if action == "bought":
@@ -1587,7 +1612,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 status="confirmed_bought",
             )
             if not resolved:
-                await callback.answer(
+                await delivery.ack(
+                    callback,
                     "This confirmation is no longer active", show_alert=True
                 )
                 return
@@ -1599,21 +1625,17 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                         name=item,
                     )
                 )
-            await callback.message.edit_text(format_updated("Marked bought", bought))
             record_shopping_action(
                 action="bought",
                 source="voice_confirmation",
                 count=len(bought),
             )
-            await save_item_result_message(
-                message=callback.message,
-                kind="bought",
-                items=bought,
-            )
-            await callback.answer("Marked bought")
+            await delivery.ack(callback, "Marked bought")
+            sent = await delivery.edit(callback.message, format_updated("Marked bought", bought))
+            await save_item_result_message(message=sent, kind="bought", items=bought)
             return
 
-        await callback.answer("Unknown action", show_alert=True)
+        await delivery.ack(callback, "Unknown action", show_alert=True)
 
     async def apply_recipe_overwrite_confirmation(
         *,
@@ -1629,12 +1651,14 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             chat_id=callback.message.chat.id,
         )
         if row is None:
-            await callback.answer(
+            await delivery.ack(
+                callback,
                 "This confirmation is no longer active", show_alert=True
             )
             return
         if row["user_id"] != callback.from_user.id:
-            await callback.answer(
+            await delivery.ack(
+                callback,
                 "Only the requester can confirm this", show_alert=True
             )
             return
@@ -1642,10 +1666,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         try:
             payload = json.loads(row["items_json"])
         except json.JSONDecodeError:
-            await callback.answer("Invalid recipe confirmation", show_alert=True)
+            await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
             return
         if not isinstance(payload, dict) or payload.get("type") != "recipe_overwrite":
-            await callback.answer("Unknown confirmation", show_alert=True)
+            await delivery.ack(callback, "Unknown confirmation", show_alert=True)
             return
 
         if action == "cancel":
@@ -1656,16 +1680,17 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 status="cancelled_recipe_overwrite",
             )
             if claimed is None:
-                await callback.answer(
+                await delivery.ack(
+                    callback,
                     "This confirmation is no longer active", show_alert=True
                 )
                 return
-            await callback.message.edit_text("Recipe replacement cancelled.")
-            await callback.answer("Cancelled")
+            await delivery.ack(callback, "Cancelled")
+            await delivery.edit(callback.message, "Recipe replacement cancelled.")
             return
 
         if action != "confirm":
-            await callback.answer("Unknown action", show_alert=True)
+            await delivery.ack(callback, "Unknown action", show_alert=True)
             return
 
         name = payload.get("name")
@@ -1677,10 +1702,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             or not isinstance(raw_ingredients, list)
             or not isinstance(target_recipe, dict)
         ):
-            await callback.answer("Invalid recipe confirmation", show_alert=True)
+            await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
             return
         if source_url is not None and not isinstance(source_url, str):
-            await callback.answer("Invalid recipe confirmation", show_alert=True)
+            await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
             return
         target_id = target_recipe.get("id")
         target_normalized_name = target_recipe.get("normalized_name")
@@ -1691,20 +1716,20 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             or not isinstance(target_state_digest, str)
             or normalize_item_name(name) != target_normalized_name
         ):
-            await callback.answer("Invalid recipe confirmation", show_alert=True)
+            await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
             return
 
         ingredients: list[tuple[str, str | None]] = []
         for raw_ingredient in raw_ingredients:
             if not isinstance(raw_ingredient, list) or len(raw_ingredient) != 2:
-                await callback.answer("Invalid recipe confirmation", show_alert=True)
+                await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
                 return
             ingredient_name, quantity = raw_ingredient
             if not isinstance(ingredient_name, str):
-                await callback.answer("Invalid recipe confirmation", show_alert=True)
+                await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
                 return
             if quantity is not None and not isinstance(quantity, str):
-                await callback.answer("Invalid recipe confirmation", show_alert=True)
+                await delivery.ack(callback, "Invalid recipe confirmation", show_alert=True)
                 return
             ingredients.append((ingredient_name, quantity))
 
@@ -1715,7 +1740,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             status="claiming_recipe_overwrite",
         )
         if claimed is None:
-            await callback.answer(
+            await delivery.ack(
+                callback,
                 "This confirmation is no longer active", show_alert=True
             )
             return
@@ -1732,12 +1758,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 status="stale_recipe_overwrite",
             )
             if not updated:
-                await callback.answer(
+                await delivery.ack(
+                    callback,
                     "This confirmation is no longer active", show_alert=True
                 )
                 return
-            await callback.message.edit_text(message_text)
-            await callback.answer(callback_text, show_alert=True)
+            await delivery.ack(callback, callback_text, show_alert=True)
+            await delivery.edit(callback.message, message_text)
 
         try:
             recipe = await service.save_recipe(
@@ -1779,12 +1806,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             status="confirmed_recipe_overwrite",
         )
         if not resolved:
-            await callback.answer(
+            await delivery.ack(
+                callback,
                 "This confirmation is no longer active", show_alert=True
             )
             return
-        await callback.message.edit_text(format_recipe_saved(recipe))
-        await callback.answer("Replaced")
+        await delivery.ack(callback, "Replaced")
+        await delivery.edit(callback.message, format_recipe_saved(recipe))
 
     @router.inline_query()
     async def inline_capture_query(inline_query: InlineQuery, bot: Bot) -> None:
@@ -1868,7 +1896,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             )
             for token, _, _, destination_title in prepared_results
         ]
-        await inline_query.answer(results, is_personal=True, cache_time=0)
+        await delivery.answer_inline(inline_query, results)
 
     @router.my_chat_member()
     async def on_my_chat_member(event: ChatMemberUpdated, bot: Bot) -> None:
@@ -1895,7 +1923,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     async def whoami(message: Message) -> None:
         if message.from_user is None:
             return
-        await message.answer(
+        await delivery.send(
+            message,
             f"user_id={message.from_user.id}\n"
             f"chat_id={message.chat.id}\n"
             f"chat_type={message.chat.type}"
@@ -1905,13 +1934,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     async def start(message: Message) -> None:
         if not await require_allowed(message):
             return
-        await message.answer(help_text())
+        await delivery.send(message, help_text())
 
     @router.message(Command("help"))
     async def help_command(message: Message) -> None:
         if not await require_allowed(message):
             return
-        await message.answer(help_text())
+        await delivery.send(message, help_text())
 
     @router.message(Command("authorize"))
     async def authorize(message: Message) -> None:
@@ -1930,7 +1959,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             title=message.chat.title or message.chat.username or str(message.chat.id),
             authorized_by=message.from_user.id,
         )
-        await message.answer("Chat authorized.")
+        await delivery.send(message, "Chat authorized.")
 
     @router.message(Command("list"))
     async def list_items(message: Message) -> None:
@@ -1944,7 +1973,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         items = await service.list_active_deduplicated(chat_id=message.chat.id)
         categories_by_item_id = await categorize_list_items(items)
-        sent = await message.answer(
+        sent = await delivery.send(
+            message,
             format_shop_mode(
                 items,
                 categories_by_item_id=categories_by_item_id,
@@ -1954,6 +1984,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 categories_by_item_id=categories_by_item_id,
             ),
         )
+        if sent is None:
+            return
         await storage.create_shop_session(
             chat_id=message.chat.id,
             message_id=sent.message_id,
@@ -1985,7 +2017,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 user_id=message.from_user.id,
             )
         except ValueError:
-            await message.answer("Usage: /add milk")
+            await delivery.send(message, "Usage: /add milk")
             return
         await answer_item_result(
             message=message,
@@ -2004,7 +2036,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         try:
             removed = await service.remove_by_name(chat_id=message.chat.id, name=name)
         except ValueError:
-            await message.answer("Usage: /remove milk")
+            await delivery.send(message, "Usage: /remove milk")
             return
         await answer_item_result(
             message=message,
@@ -2025,7 +2057,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 chat_id=message.chat.id, name=name
             )
         except ValueError:
-            await message.answer("Usage: /bought milk")
+            await delivery.send(message, "Usage: /bought milk")
             return
         await answer_item_result(
             message=message,
@@ -2042,7 +2074,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         count = await service.clear_bought(chat_id=message.chat.id)
         record_shopping_action(action="clear_bought", source="command", count=count)
-        await message.answer(f"Cleared bought items: {count}")
+        await delivery.send(message, f"Cleared bought items: {count}")
 
     @router.message(Command("clear"))
     async def clear_active(message: Message) -> None:
@@ -2056,7 +2088,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         if not await require_allowed(message):
             return
-        await message.answer(
+        await delivery.send(
+            message,
             "Clear the whole active shopping list in this chat?",
             reply_markup=clear_list_keyboard(),
         )
@@ -2065,7 +2098,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     async def recipes(message: Message) -> None:
         if not await require_allowed(message):
             return
-        await message.answer(format_recipe_list(await service.list_recipes(chat_id=message.chat.id)))
+        await delivery.send(message, format_recipe_list(await service.list_recipes(chat_id=message.chat.id)))
 
     @router.message(Command("recipe_alias"))
     async def recipe_alias(message: Message) -> None:
@@ -2075,7 +2108,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             command_argument(message.text, "/recipe_alias")
         )
         if alias_request is None:
-            await message.answer("Usage: /recipe_alias pancakes = breakfast")
+            await delivery.send(message, "Usage: /recipe_alias pancakes = breakfast")
             return
         try:
             recipe = await service.add_recipe_alias(
@@ -2085,15 +2118,15 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 user_id=message.from_user.id,
             )
         except RecipeAliasConflictError as error:
-            await message.answer(f"Alias already points to recipe: {error.recipe.name}")
+            await delivery.send(message, f"Alias already points to recipe: {error.recipe.name}")
             return
         except ValueError:
-            await message.answer("Usage: /recipe_alias pancakes = breakfast")
+            await delivery.send(message, "Usage: /recipe_alias pancakes = breakfast")
             return
         if recipe is None:
-            await message.answer(f"I do not know recipe: {alias_request.recipe_name}")
+            await delivery.send(message, f"I do not know recipe: {alias_request.recipe_name}")
             return
-        await message.answer(f"Saved alias for {recipe.name}: {alias_request.alias}")
+        await delivery.send(message, f"Saved alias for {recipe.name}: {alias_request.alias}")
 
     @router.message(Command("delete_recipe"))
     async def delete_recipe(message: Message) -> None:
@@ -2101,13 +2134,13 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         name = command_argument(message.text, "/delete_recipe")
         if not name:
-            await message.answer("Usage: /delete_recipe solyanka")
+            await delivery.send(message, "Usage: /delete_recipe solyanka")
             return
         recipe = await service.delete_recipe(chat_id=message.chat.id, name=name)
         if recipe is None:
-            await message.answer(f"I do not know recipe: {name}")
+            await delivery.send(message, f"I do not know recipe: {name}")
             return
-        await message.answer(f"Deleted recipe: {recipe.name}")
+        await delivery.send(message, f"Deleted recipe: {recipe.name}")
 
     @router.message(Command("text_parse_mode"))
     async def text_parse_mode(message: Message) -> None:
@@ -2125,14 +2158,15 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         requested_mode = command_argument(message.text, "/text_parse_mode")
         if requested_mode:
             if requested_mode not in {"off", "mention", "all"}:
-                await message.answer("Usage: /text_parse_mode off|mention|all")
+                await delivery.send(message, "Usage: /text_parse_mode off|mention|all")
                 return
             await storage.set_chat_text_parse_mode(
                 chat_id=message.chat.id,
                 mode=requested_mode,
                 updated_by=message.from_user.id,
             )
-            await message.answer(
+            await delivery.send(
+                message,
                 text_parse_mode_text(requested_mode),
                 reply_markup=text_parse_mode_keyboard(requested_mode),
             )
@@ -2143,7 +2177,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             chat_id=message.chat.id,
             default_mode=settings.text_parse_mode,
         )
-        await message.answer(
+        await delivery.send(
+            message,
             text_parse_mode_text(current_mode),
             reply_markup=text_parse_mode_keyboard(current_mode),
         )
@@ -2179,11 +2214,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
                 return
             if is_explicit_voice_reanalysis_command(message.text):
-                await message.answer("Reply to a voice message and mention me.")
+                await delivery.send(message, "Reply to a voice message and mention me.")
                 return
 
         if is_explicit_voice_reanalysis_command(message.text):
-            await message.answer("Reply to a voice message and mention me.")
+            await delivery.send(message, "Reply to a voice message and mention me.")
             return
 
         if should_parse_text_message(
@@ -2249,7 +2284,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         callback: CallbackQuery, bot: Bot, callback_data: callbacks.InlineCapture
     ) -> None:
         if callback.message is not None or not callback.inline_message_id:
-            await callback.answer("Invalid inline confirmation", show_alert=True)
+            await delivery.ack(callback, "Invalid inline confirmation", show_alert=True)
             return
 
         token = callback_data.token
@@ -2263,7 +2298,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         except Exception:
             logger.exception("Failed to load inline capture intent")
             try:
-                await callback.answer(
+                await delivery.ack(
+                    callback,
                     "Inline confirmation is temporarily unavailable",
                     show_alert=True,
                 )
@@ -2273,10 +2309,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
             return
         if intent is None:
-            await callback.answer("Confirmation is no longer active", show_alert=True)
+            await delivery.ack(callback, "Confirmation is no longer active", show_alert=True)
             return
 
-        await callback.answer()
+        await delivery.ack(callback)
         target_chat_id = int(intent["target_chat_id"])
         target_kind = str(intent["target_kind"])
         async def requester_still_has_access(
@@ -2304,11 +2340,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
 
         record_shopping_action(action="add", source="inline_capture", count=1)
-        await bot.edit_message_text(
-            text=f"Added to Honeybuy: {item.name}",
-            inline_message_id=callback.inline_message_id,
-            reply_markup=None,
-            parse_mode=None,
+        await delivery.edit_inline(
+            bot, callback.inline_message_id, f"Added to Honeybuy: {item.name}"
         )
 
     @router.callback_query(callbacks.Bought.filter())
@@ -2327,9 +2360,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             source="button",
             count=1 if item else 0,
         )
-        await callback.answer("Marked bought" if item else "Item was already updated")
+        await delivery.ack(callback, "Marked bought" if item else "Item was already updated")
         if callback.message:
-            await callback.message.answer(
+            await delivery.send(
+                callback.message,
                 format_updated("Marked bought", [item] if item else [])
             )
 
@@ -2345,7 +2379,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             message_id=callback.message.message_id,
         )
         if not any(row["item_id"] == item_id for row in session):
-            await callback.answer("Invalid shopping button", show_alert=True)
+            await delivery.ack(callback, "Invalid shopping button", show_alert=True)
             return
         item = await service.mark_bought_by_id(
             chat_id=callback.message.chat.id,
@@ -2362,7 +2396,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             item_id=item_id,
             checked=True,
         )
-        await callback.answer(f"Got: {item.name}" if item else "Already updated")
+        await delivery.ack(callback, f"Got: {item.name}" if item else "Already updated")
         await refresh_shop_message(callback.message)
 
     @router.callback_query(callbacks.Remove.filter())
@@ -2381,9 +2415,10 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             source="button",
             count=1 if item else 0,
         )
-        await callback.answer("Removed" if item else "Item was already updated")
+        await delivery.ack(callback, "Removed" if item else "Item was already updated")
         if callback.message:
-            await callback.message.answer(
+            await delivery.send(
+                callback.message,
                 format_updated("Removed", [item] if item else [])
             )
 
@@ -2416,7 +2451,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             username=callback.from_user.username,
             settings=settings,
         ):
-            await callback.answer("Only the owner can change this", show_alert=True)
+            await delivery.ack(callback, "Only the owner can change this", show_alert=True)
             return
         if not await require_allowed_callback(callback):
             return
@@ -2428,7 +2463,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             default_mode=settings.text_parse_mode,
         )
         if mode == current_mode:
-            await callback.answer("Already selected")
+            await delivery.ack(callback, "Already selected")
             return
 
         await storage.set_chat_text_parse_mode(
@@ -2436,11 +2471,12 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             mode=mode,
             updated_by=callback.from_user.id,
         )
-        await callback.message.edit_text(
+        await delivery.ack(callback, "Updated")
+        await delivery.edit(
+            callback.message,
             text_parse_mode_text(mode),
             reply_markup=text_parse_mode_keyboard(mode),
         )
-        await callback.answer("Updated")
 
     @router.callback_query(callbacks.ClearList.filter())
     async def clear_list_callback(
@@ -2451,20 +2487,20 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             username=callback.from_user.username,
             settings=settings,
         ):
-            await callback.answer("Only the owner can clear the list", show_alert=True)
+            await delivery.ack(callback, "Only the owner can clear the list", show_alert=True)
             return
         if not await require_allowed_callback(callback):
             return
 
         if callback_data.action == "cancel":
-            await callback.message.edit_text("Clear cancelled.")
-            await callback.answer("Cancelled")
+            await delivery.ack(callback, "Cancelled")
+            await delivery.edit(callback.message, "Clear cancelled.")
             return
 
         count = await service.clear_active(chat_id=callback.message.chat.id)
         record_shopping_action(action="clear_active", source="button", count=count)
-        await callback.message.edit_text(f"Cleared active shopping items: {count}")
-        await callback.answer("Cleared")
+        await delivery.ack(callback, "Cleared")
+        await delivery.edit(callback.message, f"Cleared active shopping items: {count}")
 
     @router.callback_query()
     async def invalid_callback(callback: CallbackQuery) -> None:
@@ -2474,11 +2510,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             "recipe_overwrite": "Invalid recipe confirmation",
             "text_parse_mode": "Unknown mode",
         }.get(prefix, "Unknown action")
-        await callback.answer(error, show_alert=True)
+        await delivery.ack(callback, error, show_alert=True)
 
     async def require_allowed_callback(callback: CallbackQuery) -> bool:
         if not isinstance(callback.message, Message) or callback.inline_message_id is not None:
-            await callback.answer("Invalid message", show_alert=True)
+            await delivery.ack(callback, "Invalid message", show_alert=True)
             return False
         if callback.message.chat.type != "private" and await storage.is_chat_authorized(
             callback.message.chat.id
@@ -2489,11 +2525,11 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             username=callback.from_user.username,
             settings=settings,
         ):
-            await callback.answer("Not allowed", show_alert=True)
+            await delivery.ack(callback, "Not allowed", show_alert=True)
             return False
         if callback.message.chat.type == "private":
             return True
-        await callback.answer("Chat is not authorized", show_alert=True)
+        await delivery.ack(callback, "Chat is not authorized", show_alert=True)
         return False
 
     router.message.middleware(MetricsMiddleware())

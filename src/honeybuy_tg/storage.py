@@ -1625,6 +1625,7 @@ class Storage:
         chat_id: int,
         message_id: int,
         items: list[ShopSessionInput],
+        checked_item_ids: set[int] | None = None,
     ) -> None:
         now = utc_now()
         with self.connect() as db:
@@ -1634,7 +1635,7 @@ class Storage:
                     chat_id, message_id, item_id, item_text, category, checked,
                     created_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, 0, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 [
                     (
@@ -1643,6 +1644,7 @@ class Storage:
                         item[0],
                         item[1],
                         item[2] if len(item) > 2 else None,
+                        checked_item_ids is not None and item[0] in checked_item_ids,
                         now,
                         now,
                     )

@@ -186,6 +186,25 @@ Chat buttons require an ordinary message with no inline message ID. A `Got`
 button can only update an item in that message’s shop session. Voice and
 recipe buttons cannot resolve each other’s pending confirmations.
 
+## Telegram Delivery
+
+### DELIVERY-001 Preserve Committed Actions
+
+Given a shopping or recipe action has completed,
+when Telegram rejects or times out delivering the result,
+then the bot keeps the change, never repeats the action to retry delivery,
+and does not report a voice processing failure for that delivery error.
+
+### DELIVERY-002 Refresh An Existing Message
+
+Given a valid chat button,
+when the bot updates its message,
+then the bot acknowledges the tap independently with at most 200 characters.
+An unchanged edit counts as success. If Telegram reports a missing or
+uneditable message, the bot tries a replacement in the same chat and topic.
+Reply context follows the delivered message. A replacement checklist keeps its
+checked items and remaining buttons. Inline cards never produce a chat fallback.
+
 ## Cross-Chat Inline Capture
 
 ### INLINE-001 Personalized Eligible Destinations

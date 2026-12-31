@@ -250,6 +250,23 @@ pending-confirmation row.
 There is no time-based expiry or cleanup job for confirmations. A resolved row
 becomes inactive through its status, while an unresolved row remains pending.
 
+## Telegram Delivery
+
+Handlers use `telegram/delivery.py` for outbound messages, edits, reactions,
+inline answers and callback acknowledgements. A short Telegram flood wait
+(up to two seconds) permits one retry of that API call. Only edits and
+reactions can retry a network error because a timed-out send may already
+have delivered a message. Each call gets at most two attempts. A forbidden
+response ends the call. Retries never re-enter the handler or repeat a
+database mutation.
+
+Callbacks attempt an acknowledgement of at most 200 characters before the
+edit. A failed acknowledgement does not prevent the edit. Telegram's
+unchanged-message response counts as success. If an ordinary message is
+missing or cannot be edited, the bot attempts a new message in the same chat
+and topic. Reply context uses the delivered ID. A replacement checklist gets
+a snapshot including checked items. Inline edits have no chat fallback.
+
 ## Failure And Fallback Rules
 
 - AI shopping-parse failure is logged and falls back to the deterministic
@@ -260,7 +277,7 @@ becomes inactive through its status, while an unresolved row remains pending.
 - Voice has no fallback for missing OpenAI transcription or `ffmpeg`.
 - Recipe learning has no fallback for missing OpenAI extraction, an unreadable
   URL, invalid model output, or an empty extracted ingredient list.
-- Telegram reaction failure is non-fatal. Most message-send failures occur
-  after the underlying data operation and therefore do not roll it back.
+- Telegram output errors are logged by method and error class. They do not
+  undo a committed action or turn it into a voice processing failure.
 - Event rows are written only on selected paths. Consult both journald/process
   logs and `events`; neither by itself is a complete request ledger.
