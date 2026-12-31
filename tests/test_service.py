@@ -439,3 +439,76 @@ async def test_service_deduplicates_existing_cross_language_active_items(tmp_pat
     assert [item.name for item in await service.list_active(chat_id=1)] == [
         "water, 1000 g"
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["remove_by_name", "mark_bought_by_name"])
+@pytest.mark.parametrize(
+    ("names", "query", "expected"),
+    [
+        (["сыр", "СЫР", "сырники", "сливочный сыр"], "Сыр", ["сыр", "СЫР"]),
+        (["сыр"], "сливочный сыр", []),
+        (["лукум"], "лук", []),
+        (["сыр 1", "хлеб 1"], "сыр 1", ["сыр 1"]),
+        (["сыр, 200 г", "сырники"], "сыр", ["сыр, 200 г"]),
+        (["milk, bread"], "milk", []),
+    ],
+)
+async def test_service_changes_only_equivalent_names_without_ai(
+    tmp_path, action, names, query, expected
+):
+    service = ShoppingListService(Storage(tmp_path / "test.sqlite3"))
+    await service.storage.init()
+    for name in names:
+        await service.add_item(chat_id=1, name=name, user_id=10)
+    other = await service.add_item(chat_id=2, name=query, user_id=20)
+
+    changed = await getattr(service, action)(chat_id=1, name=query)
+
+    assert sorted(item.name for item in changed) == sorted(expected)
+    assert sorted(item.name for item in await service.list_active(chat_id=1)) == sorted(
+        name for name in names if name not in expected
+    )
+    assert await service.list_active(chat_id=2) == [other]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "legacy_key"),
+    [("сыр 1", "1"), ("milk, bread", "milk")],
+)
+async def test_legacy_lossy_key_cannot_select_unrelated_item(tmp_path, name, legacy_key):
+    storage = Storage(tmp_path / "test.sqlite3")
+    await storage.init()
+    service = ShoppingListService(storage)
+    original = await storage.add_item(
+        chat_id=1, name=name, created_by=10, canonical_name=name, canonical_key=legacy_key
+    )
+    await storage.set_cached_item_identities(
+        identities_by_name={name: ItemIdentity(name, name, legacy_key)}, ttl_seconds=60
+    )
+
+    assert await service.remove_by_name(chat_id=1, name=legacy_key) == []
+    assert await service.list_active(chat_id=1) == [original]
+
+
+@pytest.mark.asyncio
+async def test_batch_resolves_once_per_row_in_request_order(tmp_path):
+    storage = Storage(tmp_path / "test.sqlite3")
+    await storage.init()
+    service = ShoppingListService(storage, item_normalizer=FakeItemNormalizer())
+    beans = await service.add_item(chat_id=1, name="green beans", user_id=10)
+    milk = await service.add_item(chat_id=1, name="milk", user_id=10)
+    other = await service.add_item(chat_id=2, name="tea", user_id=20)
+
+    assert not await service.resolve_active_item_ids(chat_id=1, names=["milk", "tea"])
+    assert await service.list_active(chat_id=1) == [beans, milk]
+
+    ids = await service.resolve_active_item_ids(
+        chat_id=1, names=["milk", "зелёная фасоль", "milk", "green beans"]
+    )
+    assert ids == [milk.id, beans.id]
+    changed = await service.update_items_by_id(chat_id=1, item_ids=ids, action="bought")
+    assert [item.id for item in changed] == ids
+    assert await service.list_active(chat_id=1) == []
+    assert await service.list_active(chat_id=2) == [other]

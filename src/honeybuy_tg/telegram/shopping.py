@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 
 from aiogram import Router
 from aiogram.filters import Command
@@ -34,6 +35,7 @@ from honeybuy_tg.telegram.context import TelegramContext
 
 logger = logging.getLogger("honeybuy_tg.telegram_bot")
 
+EXACT_NAME_HINT = "Please use the exact item names from /list. Nothing changed."
 LAST_ADDED_REFERENCE = "__last_added__"
 
 
@@ -347,12 +349,12 @@ async def apply_parsed_command(
     parsed: ParsedCommand,
     *,
     transcript: str | None = None,
-) -> None:
+) -> bool:
     prefix = f"Transcript: {transcript}\n\n" if transcript else ""
     source = "voice" if transcript else "text"
 
     if message.from_user is None:
-        return
+        return False
 
     if parsed.action == ParsedAction.ADD_ITEMS:
         added = [
@@ -373,95 +375,73 @@ async def apply_parsed_command(
             source=source,
             items=added,
         )
-        return
+        return True
 
-    if parsed.action == ParsedAction.REMOVE_ITEMS:
-        removed: list[ShoppingItem] = []
-        for item in parsed.items:
-            removed.extend(
-                await honeybuy.service.remove_by_name(
-                    chat_id=message.chat.id, name=item
-                )
-            )
-        await answer_item_result(
+    if parsed.action in {ParsedAction.REMOVE_ITEMS, ParsedAction.MARK_BOUGHT}:
+        return await update_items_from_names(
             honeybuy,
             message=message,
-            title="Removed",
-            prefix=prefix,
-            kind="removed",
-            action="remove",
+            names=parsed.items,
+            action=parsed.action,
             source=source,
-            items=removed,
-        )
-        return
-
-    if parsed.action == ParsedAction.MARK_BOUGHT:
-        bought: list[ShoppingItem] = []
-        for item in parsed.items:
-            bought.extend(
-                await honeybuy.service.mark_bought_by_name(
-                    chat_id=message.chat.id,
-                    name=item,
-                )
-            )
-        await answer_item_result(
-            honeybuy,
-            message=message,
-            title="Marked bought",
             prefix=prefix,
-            kind="bought",
-            action="bought",
-            source=source,
-            items=bought,
         )
-        return
 
     if parsed.action == ParsedAction.SHOW_LIST:
         if transcript:
             await delivery.send(message, f"Transcript: {transcript}")
         await send_list(honeybuy, message)
-        return
+        return True
 
     clarification = parsed.clarification_question or "I did not understand that."
     await delivery.send(message, prefix + clarification)
+    return False
+
+
+async def update_items_from_names(
+    honeybuy: TelegramContext,
+    *,
+    message: Message,
+    names: Sequence[str],
+    action: ParsedAction,
+    source: str,
+    prefix: str = "",
+) -> bool:
+    ids = await honeybuy.service.resolve_active_item_ids(chat_id=message.chat.id, names=names)
+    if not ids:
+        await delivery.send(message, prefix + EXACT_NAME_HINT)
+        return False
+    await update_items_from_ids(
+        honeybuy, message=message, item_ids=ids, action=action, source=source, prefix=prefix
+    )
+    return True
 
 
 async def update_items_from_ids(
     honeybuy: TelegramContext,
     *,
     message: Message,
-    item_ids: tuple[int, ...],
+    item_ids: Sequence[int],
     action: ParsedAction,
     source: str,
+    prefix: str = "",
 ) -> list[ShoppingItem]:
-    updated: list[ShoppingItem] = []
-    for item_id in item_ids:
-        if action == ParsedAction.REMOVE_ITEMS:
-            item = await honeybuy.service.remove_by_id(
-                chat_id=message.chat.id,
-                item_id=item_id,
-            )
-        elif action == ParsedAction.MARK_BOUGHT:
-            item = await honeybuy.service.mark_bought_by_id(
-                chat_id=message.chat.id,
-                item_id=item_id,
-            )
-        else:
-            item = None
-        if item is not None:
-            updated.append(item)
-
-    result_action = (
-        "Removed" if action == ParsedAction.REMOVE_ITEMS else "Marked bought"
+    if action == ParsedAction.REMOVE_ITEMS:
+        title, kind, operation = "Removed", "removed", "remove"
+    elif action == ParsedAction.MARK_BOUGHT:
+        title, kind, operation = "Marked bought", "bought", "bought"
+    else:
+        raise ValueError(f"Unexpected item action: {action}")
+    updated = await honeybuy.service.update_items_by_id(
+        chat_id=message.chat.id, item_ids=item_ids, action=operation
     )
-    kind = "removed" if action == ParsedAction.REMOVE_ITEMS else "bought"
-    metric_action = "remove" if action == ParsedAction.REMOVE_ITEMS else "bought"
     await answer_item_result(
         honeybuy,
+        prefix=prefix,
         message=message,
-        title=result_action,
+        title=title,
         kind=kind,
-        action=metric_action,
+        action=operation,
         source=source,
         items=updated,
     )
@@ -565,41 +545,29 @@ async def add_item(message: Message, honeybuy: TelegramContext) -> None:
 
 async def remove_item(message: Message, honeybuy: TelegramContext) -> None:
     name = command_argument(message.text, "/remove")
-    try:
-        removed = await honeybuy.service.remove_by_name(
-            chat_id=message.chat.id, name=name
-        )
-    except ValueError:
+    if not name:
         await delivery.send(message, "Usage: /remove milk")
         return
-    await answer_item_result(
+    await update_items_from_names(
         honeybuy,
         message=message,
-        title="Removed",
-        kind="removed",
-        action="remove",
+        names=[name],
+        action=ParsedAction.REMOVE_ITEMS,
         source="command",
-        items=removed,
     )
 
 
 async def bought_item(message: Message, honeybuy: TelegramContext) -> None:
     name = command_argument(message.text, "/bought")
-    try:
-        bought = await honeybuy.service.mark_bought_by_name(
-            chat_id=message.chat.id, name=name
-        )
-    except ValueError:
+    if not name:
         await delivery.send(message, "Usage: /bought milk")
         return
-    await answer_item_result(
+    await update_items_from_names(
         honeybuy,
         message=message,
-        title="Marked bought",
-        kind="bought",
-        action="bought",
+        names=[name],
+        action=ParsedAction.MARK_BOUGHT,
         source="command",
-        items=bought,
     )
 
 

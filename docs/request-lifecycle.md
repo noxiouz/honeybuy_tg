@@ -109,9 +109,11 @@ Important details:
   text and voice parsing.
 - Add creates a new active row. It does not synchronously enforce an
   active-item uniqueness constraint.
-- Remove and bought-by-name operations load active items, fill missing
-  identities if needed, and update every exact, substring, or canonical-key
-  match.
+- Remove and bought-by-name operations resolve every name against the active
+  rows in the chat before writing. They accept normalized equality or a shared
+  canonical identity. A partial name alone is insufficient. If any name fails,
+  the bot asks for exact names without recording an item result. Otherwise,
+  it updates each matching ID once in request order.
 - ID-based button and reply actions update only a row that is still `active`.
   Repeating the same action therefore returns no updated item.
 - Item result messages are saved in `bot_messages` with their row IDs. That is
@@ -193,7 +195,10 @@ bot retries with a default add action to identify candidate items.
 A transcript such as `яйца и масло` has plausible items but no safe action. The
 bot stores a pending confirmation and offers `Buy`, `Bought`, and `Cancel`.
 Only the original requester may resolve it, and the storage update from
-`pending` makes a successful resolution single-use.
+`pending` makes a successful resolution single-use. For `Bought`, the bot
+checks all names before claiming the confirmation. An unresolved name triggers
+an alert and leaves the buttons available. Only the callback that successfully
+claims the confirmation may mark the resolved IDs bought.
 
 Voice commands can use the reply target of the original voice note. This keeps
 `это куплено` or an undo request attached to the bot message that the user

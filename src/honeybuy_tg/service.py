@@ -1,5 +1,6 @@
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Protocol
 
@@ -266,23 +267,38 @@ class ShoppingListService:
         name: str,
         action: str,
     ) -> list[ShoppingItem]:
-        identity = await self.item_identity(name)
-        normalized_name = normalize_item_name(name)
-        active_items = await self.list_active_with_identities(chat_id=chat_id)
-        matched_ids = [
-            item.id
-            for item in active_items
-            if item.normalized_name == normalized_name
-            or normalized_name in item.normalized_name
-            or item.normalized_name in normalized_name
-            or (
-                bool(item.canonical_key)
-                and item.canonical_key == identity.canonical_key
-            )
-        ]
+        ids = await self.resolve_active_item_ids(chat_id=chat_id, names=[name])
+        return await self.update_items_by_id(chat_id=chat_id, item_ids=ids, action=action)
 
+    async def resolve_active_item_ids(
+        self, *, chat_id: int, names: Sequence[str]
+    ) -> list[int]:
+        """Resolve every name before changing any row or claiming a confirmation."""
+        if not names or any(not name.strip() for name in names):
+            return []
+        items = await self.list_active_with_identities(chat_id=chat_id, persist=False)
+        clean_names = list(dict.fromkeys(" ".join(name.split()) for name in names))
+        identities = await self.item_identities(clean_names)
+        matched: list[int] = []
+        for name in clean_names:
+            identity = identities[name]
+            normalized = normalize_item_name(name)
+            ids = [
+                item.id
+                for item in items
+                if item.normalized_name == normalized
+                or item.canonical_key == identity.canonical_key
+            ]
+            if not ids:
+                return []
+            matched.extend(ids)
+        return list(dict.fromkeys(matched))
+
+    async def update_items_by_id(
+        self, *, chat_id: int, item_ids: Sequence[int], action: str
+    ) -> list[ShoppingItem]:
         updated = []
-        for item_id in matched_ids:
+        for item_id in item_ids:
             if action == "remove":
                 item = await self.storage.remove_item(chat_id=chat_id, item_id=item_id)
             elif action == "bought":
@@ -296,12 +312,15 @@ class ShoppingListService:
                 updated.append(item)
         return updated
 
-    async def list_active_with_identities(self, *, chat_id: int) -> list[ShoppingItem]:
+    async def list_active_with_identities(
+        self, *, chat_id: int, persist: bool = True
+    ) -> list[ShoppingItem]:
         items = await self.list_active(chat_id=chat_id)
         missing_items = [
             item
             for item in items
             if not item.canonical_key
+            or is_lossy_local_key(item.name, item.canonical_key)
             or (
                 self.item_normalizer is not None
                 and not is_stable_canonical_key(item.canonical_key)
@@ -313,6 +332,14 @@ class ShoppingListService:
         identities = await self.item_identities([item.name for item in missing_items])
         by_id = {item.id: item for item in items}
         for item in missing_items:
+            if not persist:
+                identity = identities[item.name]
+                by_id[item.id] = replace(
+                    item,
+                    canonical_name=identity.canonical_name,
+                    canonical_key=identity.canonical_key,
+                )
+                continue
             updated = await self.storage.update_item_identity(
                 chat_id=chat_id,
                 item_id=item.id,
@@ -365,7 +392,7 @@ class ShoppingListService:
         for name in clean_names:
             normalized_name = normalize_item_name(name)
             cached = cached_by_normalized_name.get(normalized_name)
-            if cached is not None:
+            if cached is not None and not is_lossy_local_key(name, cached.canonical_key):
                 identities[name] = ItemIdentity(
                     raw_name=name,
                     canonical_name=cached.canonical_name,
@@ -417,7 +444,11 @@ def recipe_ingredient_base_name(name: str) -> str:
 def clean_item_identity(raw_name: str, identity: ItemIdentity) -> ItemIdentity:
     canonical_name = " ".join(identity.canonical_name.strip().split())
     canonical_key = clean_canonical_key(identity.canonical_key)
-    if not canonical_name or not canonical_key:
+    if (
+        not canonical_name
+        or not canonical_key
+        or is_lossy_local_key(raw_name, canonical_key)
+    ):
         return local_item_identity(raw_name)
     return ItemIdentity(
         raw_name=raw_name,
@@ -457,11 +488,23 @@ def duplicate_keep_score(item: ShoppingItem) -> tuple[int, int]:
     return score, len(item.name)
 
 
+def is_lossy_local_key(name: str, key: str) -> bool:
+    # Older fallback keys discarded non-ASCII letters (e.g. сыр 1 -> 1).
+    base = recipe_ingredient_base_name(name)
+    legacy_key = clean_canonical_key(base) or base
+    return key == legacy_key and key != local_item_identity(name).canonical_key
+
+
 def local_item_identity(name: str) -> ItemIdentity:
-    canonical_name = " ".join(name.split(",", 1)[0].strip().split()) or name.strip()
-    canonical_key = clean_canonical_key(normalize_item_name(canonical_name))
-    if not canonical_key:
-        canonical_key = normalize_item_name(canonical_name)
+    base, _, suffix = name.partition(",")
+    has_quantity = suffix.lstrip()[:1].isdigit()
+    canonical_name = base.strip() if base.strip() and has_quantity else name
+    normalized = normalize_item_name(canonical_name)
+    canonical_key = (
+        clean_canonical_key(normalized)
+        if re.fullmatch(r"[a-z0-9]+(?:[ _-][a-z0-9]+)*", normalized)
+        else normalized
+    )
     return ItemIdentity(
         raw_name=name,
         canonical_name=canonical_name,

@@ -501,8 +501,11 @@ then the bot adds the proposed items and marks the confirmation resolved.
 
 Given a pending bare voice confirmation,
 when the requester taps `Bought`,
-then the bot marks matching active items as bought and marks the confirmation
-resolved.
+then the bot checks every item name before resolving the confirmation.
+If all names match, the bot claims the confirmation and marks the matching
+items bought. If any name is unresolved, the bot asks for exact names in an
+alert, leaves the list unchanged and keeps the confirmation available for
+cancellation.
 
 ### VOICE-010 Cancel Bare Voice Confirmation
 
@@ -807,6 +810,18 @@ Example: `томатная паста` and `tomato paste`.
 Given a canonical identity has been cached and is not expired,
 when the same item name is normalized again,
 then the bot may use the cached identity instead of calling AI.
+
+### MATCH-007 Resolve All Names Before Removing Or Marking Bought
+
+Given active items in the current chat,
+when a slash command, text message or voice request names items to remove
+or mark bought, the bot matches each name by normalized equality or equivalent
+grocery identity. It updates every matching row once, including duplicates.
+A substring alone never qualifies. For example, `сыр` can match `сыр, 200 г`
+but cannot select `сырники` or `сливочный сыр` by partial name.
+
+If any name has no match, the bot asks for exact item names and leaves the
+whole list unchanged.
 
 ## Metrics
 

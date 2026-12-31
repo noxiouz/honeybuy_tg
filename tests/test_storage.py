@@ -1889,3 +1889,31 @@ def _column_names(db: sqlite3.Connection, table_name: str) -> set[str]:
 
 def _index_names(db: sqlite3.Connection, table_name: str) -> set[str]:
     return {row[1] for row in db.execute(f"PRAGMA index_list({table_name})")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("action", "status"),
+    [
+        ("remove_matching_items", ItemStatus.REMOVED),
+        ("mark_matching_bought", ItemStatus.BOUGHT),
+    ],
+)
+async def test_storage_matches_exact_normalized_names_only(tmp_path, action, status):
+    storage = Storage(tmp_path / "test.sqlite3")
+    await storage.init()
+    for name in ("сыр", "СЫР", "сырники", "сливочный сыр", "лукум"):
+        await storage.add_item(chat_id=1, name=name, created_by=10)
+    other = await storage.add_item(chat_id=2, name="сыр", created_by=20)
+    change = getattr(storage, action)
+
+    assert not await change(chat_id=1, name="козий сыр")
+    assert not await change(chat_id=1, name="лук")
+    changed = await change(chat_id=1, name="Сыр")
+
+    assert {item.name for item in changed} == {"сыр", "СЫР"}
+    assert all(item.status == status for item in changed)
+    assert {item.name for item in await storage.list_items(chat_id=1)} == {
+        "сырники", "сливочный сыр", "лукум"
+    }
+    assert await storage.list_items(chat_id=2) == [other]

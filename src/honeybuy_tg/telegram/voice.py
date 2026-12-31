@@ -17,7 +17,6 @@ from honeybuy_tg.metrics import (
     observe_voice_transcript_chars,
     record_voice_rejection,
 )
-from honeybuy_tg.models import ShoppingItem
 from honeybuy_tg.parser import (
     ParsedAction,
     ParsedCommand,
@@ -28,6 +27,7 @@ from honeybuy_tg.telegram import callbacks, delivery
 from honeybuy_tg.telegram.context import TelegramContext
 from honeybuy_tg.telegram.recipes import apply_recipe_command
 from honeybuy_tg.telegram.shopping import (
+    EXACT_NAME_HINT,
     answer_item_result,
     apply_parsed_command,
     apply_reply_context_command,
@@ -384,6 +384,10 @@ async def process_voice_source(
                 )
                 return
 
+        if not await apply_parsed_command(
+            honeybuy, command_message, parsed, transcript=transcript
+        ):
+            return
         await honeybuy.storage.log_event(
             chat_id=command_message.chat.id,
             user_id=command_message.from_user.id,
@@ -400,9 +404,6 @@ async def process_voice_source(
                 ensure_ascii=False,
             ),
             status="ok",
-        )
-        await apply_parsed_command(
-            honeybuy, command_message, parsed, transcript=transcript
         )
         logger.info(
             "Processed voice message source=%s chat_id=%s user_id=%s action=%s "
@@ -511,6 +512,12 @@ async def apply_voice_confirmation(
         return
 
     if action == "bought":
+        ids = await honeybuy.service.resolve_active_item_ids(
+            chat_id=callback.message.chat.id, names=items
+        )
+        if not ids:
+            await delivery.ack(callback, EXACT_NAME_HINT, show_alert=True)
+            return
         resolved = await honeybuy.storage.resolve_pending_confirmation(
             confirmation_id=confirmation_id,
             chat_id=callback.message.chat.id,
@@ -521,14 +528,9 @@ async def apply_voice_confirmation(
                 callback, "This confirmation is no longer active", show_alert=True
             )
             return
-        bought: list[ShoppingItem] = []
-        for item in items:
-            bought.extend(
-                await honeybuy.service.mark_bought_by_name(
-                    chat_id=callback.message.chat.id,
-                    name=item,
-                )
-            )
+        bought = await honeybuy.service.update_items_by_id(
+            chat_id=callback.message.chat.id, item_ids=ids, action="bought"
+        )
         await delivery.ack(callback, "Marked bought")
         await answer_item_result(
             honeybuy,

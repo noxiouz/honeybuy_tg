@@ -182,11 +182,18 @@ The service resolves identity in this order:
 2. OpenAI normalizer, when configured;
 3. local base-name normalization as a safe fallback.
 
-Rows missing a canonical key are backfilled on identity-aware reads. An existing
-unstable key is also reconsidered when an AI normalizer is configured; stable
-local fallback keys are not automatically re-normalized later. Name-based
-remove and bought operations match exact names, containment in either direction,
-or equal canonical keys.
+List reconciliation backfills missing canonical keys and reconsiders unstable
+keys when an AI normalizer is configured. The local fallback keeps non-ASCII
+letters and treats a comma followed by a numeric quantity as a separator.
+The service rechecks legacy keys that lost information, such as `1` for
+`сыр 1`, including cached identities.
+
+Before removing or marking items bought by name, the service resolves missing
+identities in memory without backfilling or deduplicating active rows. The
+identity cache may still be populated. Every requested name must match by
+normalized name or canonical key before any status changes. The storage-only
+name helpers require normalized equality. Status changes still commit per row,
+so a database failure during application can leave a partially applied batch.
 
 Direct adds can create equivalent active rows because the schema has no active
 identity uniqueness constraint. `/list` and `/shop` reconcile them by canonical

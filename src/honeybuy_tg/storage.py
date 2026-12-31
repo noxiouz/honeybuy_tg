@@ -1704,8 +1704,6 @@ class Storage:
             item.id
             for item in active_items
             if item.normalized_name == normalized_name
-            or normalized_name in item.normalized_name
-            or item.normalized_name in normalized_name
         ]
         updated: list[ShoppingItem] = []
         for item_id in matched_ids:

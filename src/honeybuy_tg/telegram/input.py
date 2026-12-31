@@ -248,7 +248,8 @@ async def text_message(
             command_message=message,
             source_message=source_message,
         )
-        await apply_parsed_command(honeybuy, message, parsed)
+        if not await apply_parsed_command(honeybuy, message, parsed):
+            return
         await honeybuy.storage.log_event(
             chat_id=message.chat.id,
             user_id=message.from_user.id if message.from_user else 0,
