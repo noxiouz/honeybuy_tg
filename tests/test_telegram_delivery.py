@@ -1,3 +1,4 @@
+from html import escape
 from unittest.mock import AsyncMock
 
 from aiogram.exceptions import (
@@ -235,3 +236,165 @@ async def test_shop_refresh_recovers_after_edit_failure(tmp_path, monkeypatch, r
         chat_id=1, message_id=session.next_message_id
     )
     assert {r["item_id"]: r["checked"] for r in rows} == {milk.id: 1, bread.id: 0}
+
+
+# D2. Telegram text limits and per-page context.
+
+
+@pytest.mark.parametrize("kind", ["list", "shop"])
+async def test_long_list_pages_keep_item_context(tmp_path, kind):
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    items = {}
+    for i in range(40):
+        name = f"Product {i:02d} <A&B> " + "x" * 105
+        item = await storage.add_item(
+            chat_id=1, created_by=42, name=name, canonical_key=name, canonical_name=name
+        )
+        items[item.id] = escape(name) if kind == "list" else name
+    first_id = session.next_message_id + 1
+
+    await dispatcher.feed_update(bot, tg.make_text_update(f"/{kind}"))
+
+    pages = [m for m in session.requests if isinstance(m, SendMessage)]
+    assert len(pages) > 1
+    shown = []
+    for message_id, page in enumerate(pages, first_id):
+        assert page.chat_id == 1 and 0 < len(page.text) <= 4096
+        if kind == "list":
+            assert page.parse_mode == "HTML" and "<A&B>" not in page.text
+        ids = [key for key, name in items.items() if name in page.text]
+        assert ids
+        shown.extend(ids)
+        tracked = await storage.get_bot_message(chat_id=1, message_id=message_id)
+        assert tracked["kind"] == kind
+        assert sorted(map(int, tracked["item_ids"].split(","))) == ids
+        if kind == "shop":
+            rows = await storage.get_shop_session_items(
+                chat_id=1, message_id=message_id
+            )
+            assert sorted(row["item_id"] for row in rows) == ids
+            buttons = [
+                button for row in page.reply_markup.inline_keyboard for button in row
+            ]
+            assert sorted(button.callback_data for button in buttons) == sorted(
+                f"shop_bought:{key}" for key in ids
+            )
+    assert sorted(shown) == sorted(items)
+
+
+async def test_long_recipe_list_keeps_each_recipe(tmp_path):
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    names = [f"Recipe {i:02d} " + "a" * 90 for i in range(45)]
+    for name in names:
+        await storage.save_recipe(
+            chat_id=1,
+            created_by=42,
+            name=name,
+            source_url=None,
+            ingredients=[("milk", None)],
+        )
+    await dispatcher.feed_update(bot, tg.make_text_update("/recipes"))
+
+    pages = tg.sent_message_texts(session)
+    assert len(pages) > 1
+    assert all(0 < len(page) <= 4096 for page in pages)
+    for name in names:
+        assert sum(page.count(name) for page in pages) == 1
+
+
+async def test_html_pages_keep_escaped_categories_together(tmp_path):
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    categories = ["🥦 <Veg & herbs>", "🍊 <Fruit>"]
+    by_name = {}
+    for i in range(50):
+        name = f"Food {i:02d} " + "x" * 95
+        by_name[name] = categories[i % 2]
+        await storage.add_item(
+            chat_id=1, created_by=42, name=name, canonical_name=name, canonical_key=name
+        )
+    await storage.set_cached_categories(categories_by_name=by_name, ttl_seconds=60)
+
+    await dispatcher.feed_update(bot, tg.make_text_update("/list"))
+
+    pages = tg.sent_message_texts(session)
+    assert len(pages) > 1
+    text = "\n".join(pages)
+    positions = []
+    for category in categories:
+        assert category not in text
+        positions.append(text.index(escape(category)))
+        positions.extend(
+            text.index(name) for name, group in by_name.items() if group == category
+        )
+    assert positions == sorted(positions)
+
+
+async def test_voice_add_pages_track_only_visible_items(tmp_path):
+    import json
+
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    names = [f"product {i:02d} " + "a" * 95 for i in range(45)]
+    pending = await storage.create_pending_confirmation(
+        chat_id=1, user_id=42, source_message_id=9, items_json=json.dumps(names)
+    )
+    first_send_id = session.next_message_id + 1
+
+    await dispatcher.feed_update(bot, callback(f"voice_confirm:add:{pending}", 10))
+
+    assert len(tg.callback_answers(session)) == 1
+    items = await storage.list_items(chat_id=1)
+    assert sorted(item.name for item in items) == names
+    (edit,) = [m for m in session.requests if isinstance(m, EditMessageText)]
+    assert edit.message_id == 10
+    sends = [m for m in session.requests if isinstance(m, SendMessage)]
+    assert sends
+    shown = []
+    for message_id, page in [(10, edit), *enumerate(sends, first_send_id)]:
+        assert page.chat_id == 1 and 0 < len(page.text) <= 4096
+        visible = [item.id for item in items if item.name in page.text]
+        assert visible
+        tracked = await storage.get_bot_message(chat_id=1, message_id=message_id)
+        assert tracked["kind"] == "added"
+        assert sorted(map(int, tracked["item_ids"].split(","))) == sorted(visible)
+        shown.extend(visible)
+    assert sorted(shown) == sorted(item.id for item in items)
+
+
+async def test_shop_button_limit_and_refresh_on_later_page(tmp_path):
+    storage, dispatcher, session, bot = await tg.build_inline_test_context(tmp_path)
+    names = {}
+    for i in range(105):
+        name = f"food{i:03d}"
+        item = await storage.add_item(
+            chat_id=1, created_by=42, name=name, canonical_name=name, canonical_key=name
+        )
+        names[item.id] = name
+    first_id = session.next_message_id + 1
+
+    await dispatcher.feed_update(bot, tg.make_text_update("/shop"))
+
+    pages = [m for m in session.requests if isinstance(m, SendMessage)]
+    assert len(pages) > 1
+    all_ids = []
+    for message_id, page in enumerate(pages, first_id):
+        buttons = [b for row in page.reply_markup.inline_keyboard for b in row]
+        assert 1 <= len(buttons) <= 100
+        rows = await storage.get_shop_session_items(chat_id=1, message_id=message_id)
+        ids = {row["item_id"] for row in rows}
+        assert sorted(b.callback_data for b in buttons) == sorted(
+            f"shop_bought:{key}" for key in ids
+        )
+        all_ids.extend(ids)
+    assert sorted(all_ids) == sorted(names)
+
+    target = buttons[-1].callback_data
+    checked_id = int(target.split(":")[1])
+    await dispatcher.feed_update(bot, callback(target, message_id))
+
+    (edit,) = [m for m in session.requests if isinstance(m, EditMessageText)]
+    assert edit.message_id == message_id
+    assert "✅" in edit.text and names[checked_id] in edit.text
+    refreshed = await storage.get_shop_session_items(chat_id=1, message_id=message_id)
+    assert {r["item_id"]: bool(r["checked"]) for r in refreshed} == {
+        key: key == checked_id for key in ids
+    }

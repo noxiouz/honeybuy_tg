@@ -205,6 +205,15 @@ uneditable message, the bot tries a replacement in the same chat and topic.
 Reply context follows the delivered message. A replacement checklist keeps its
 checked items and remaining buttons. Inline cards never produce a chat fallback.
 
+### DELIVERY-003 Long Responses
+
+Given a list, checklist, recipe, confirmation or action result spans several
+messages, when the bot sends or edits the response, then each page contains
+at most 4096 characters. The bot keeps lines together where possible, shows a
+voice transcript once and puts confirmation buttons on the last page.
+Each tracked page references only the items displayed on that page. If an
+individual shopping item cannot fit, only its display text is shortened.
+
 ## Cross-Chat Inline Capture
 
 ### INLINE-001 Personalized Eligible Destinations
@@ -533,7 +542,8 @@ then the bot must use `external_reply.voice` as the voice source.
 Given the bot has tracked a latest `Added` bot message,
 when the user sends `отмени`, `отмена`, `не надо`, or another supported undo
 phrase,
-then the bot removes the latest added items.
+then the bot removes the items on the latest tracked `Added` message.
+For a multi-page result this is the last successfully tracked page.
 
 ### REPLY-002 Undo Items From Replied Bot Message
 
@@ -554,7 +564,7 @@ ids,
 when the requested context action is ambiguous,
 then the bot asks the user to reply with the exact item name.
 
-Tracked multi-item `Added` results may be undone as a batch.
+Tracked multi-item `Added` results may be undone as a batch per message.
 
 ### REPLY-005 Missing Bot Message Context
 
@@ -575,7 +585,8 @@ then the bot uses the original voice message's reply target as the context.
 Given active items exist,
 when the user sends `/shop`,
 then the bot posts a compact checklist with one `Got: item` button per active
-item.
+item. Each page contains up to 100 buttons and has its own shopping session.
+Checking an item updates only that page.
 
 ### SHOPMODE-002 Check Item In Shopping Mode
 
@@ -602,7 +613,9 @@ then it renders an ungrouped list.
 
 Given categories are available,
 when the bot renders active items,
-then it groups items by category.
+then it groups items by category before splitting pages. Categories appear
+in first-seen order with items in their original order within each category.
+A category heading repeats when its items continue on a new page.
 
 ### FORMAT-003 Telegram HTML Output
 

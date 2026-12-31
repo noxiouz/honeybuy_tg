@@ -187,7 +187,9 @@ display text.
 
 - An undo phrase uses a replied tracked `added` result when present, otherwise
   the most recent tracked `added` result in the chat.
-- A multi-item `added` result can be undone as a batch.
+- Each delivered page tracks only its displayed items. An undo without a
+  reply affects the last tracked `added` page. Replying to a different page
+  undoes the items on that page as a batch.
 - `this` or `это` may remove or mark bought a tracked single item.
 - A non-`added` message with multiple tracked items is ambiguous, so the user
   must name the item.
@@ -214,6 +216,14 @@ data, then names containing a number or comma, then the longer name.
 After deduplication, category lookup uses the global cache. Uncached items are
 sent to the optional categorizer; failures leave cached categories intact and
 render the rest without requiring the AI result.
+
+`telegram/pages.py` groups items before pagination, preserving first-seen
+category order and item order within each group. A group spanning pages gets
+a heading on each page. When only some categories are known, the remaining
+items stay under `Другое` even on a checklist page of their own. Each
+`/list` page contains complete escaped HTML. A `/shop` page has at most
+100 buttons. If an item cannot fit on a fresh page, the display text ends
+with an ellipsis and the stored item remains intact.
 
 `/shop` persists a snapshot of item IDs, rendered text, category, and checked
 state for the Telegram message. Tapping `Got` first checks that the item
@@ -253,7 +263,13 @@ becomes inactive through its status, while an unresolved row remains pending.
 ## Telegram Delivery
 
 Handlers use `telegram/delivery.py` for outbound messages, edits, reactions,
-inline answers and callback acknowledgements. A short Telegram flood wait
+inline answers and callback acknowledgements. Messages are limited to 4096
+characters. Plain replies split at line boundaries where possible, with
+confirmation buttons on the final page. Long edits update the first page
+and send the remaining pages in the same chat and topic. Delivery stops
+after a failed page. Already delivered pages keep their reply context.
+
+A short Telegram flood wait
 (up to two seconds) permits one retry of that API call. Only edits and
 reactions can retry a network error because a timed-out send may already
 have delivered a message. Each call gets at most two attempts. A forbidden

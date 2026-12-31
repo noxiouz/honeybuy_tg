@@ -40,13 +40,9 @@ from honeybuy_tg.ai import (
 )
 from honeybuy_tg.config import Settings
 from honeybuy_tg.formatting import (
-    format_added,
     format_item,
-    format_items,
     format_recipe_list,
     format_recipe_saved,
-    format_shop_mode,
-    format_shop_session,
     format_updated,
     group_items_by_category,
     group_shop_session_items,
@@ -89,7 +85,7 @@ from honeybuy_tg.storage import (
     normalize_item_name,
     recipe_state_digest,
 )
-from honeybuy_tg.telegram import callbacks, delivery
+from honeybuy_tg.telegram import callbacks, delivery, pages
 from honeybuy_tg.telegram.isolation import ChatIsolation
 
 logger = logging.getLogger(__name__)
@@ -410,7 +406,7 @@ def build_shop_keyboard(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text=f"Got: {item.name}",
+                    text=f"Got: {item.name}"[:64],
                     callback_data=callbacks.ShopBought(item_id=item.id).pack(),
                 )
             ]
@@ -436,7 +432,7 @@ def build_shop_session_keyboard(
         rows.append(
             [
                 InlineKeyboardButton(
-                    text=f"Got: {item_text}",
+                    text=f"Got: {item_text}"[:64],
                     callback_data=callbacks.ShopBought(item_id=item_id).pack(),
                 )
             ]
@@ -677,7 +673,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         ]
         sent = await delivery.edit(
             message,
-            format_shop_session(shop_items),
+            pages.shop_text(shop_items),
             reply_markup=build_shop_session_keyboard(shop_items),
         )
         if sent is None or sent.message_id == message.message_id:
@@ -778,33 +774,32 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             ]
         )
 
-    async def save_item_result_message(
-        *,
-        message: Message | None,
-        kind: str,
-        items: list[ShoppingItem],
-    ) -> None:
-        if message is None or not items:
-            return
-        await storage.save_bot_message(
-            chat_id=message.chat.id,
-            message_id=message.message_id,
-            kind=kind,
-            item_ids=",".join(str(item.id) for item in items),
-        )
-
     async def answer_item_result(
         *,
         message: Message,
-        text: str,
+        title: str,
         kind: str,
         action: str,
         source: str,
         items: list[ShoppingItem],
+        prefix: str = "",
+        empty_text: str | None = None,
+        edit: bool = False,
     ) -> None:
-        sent = await delivery.send(message, text)
         record_shopping_action(action=action, source=source, count=len(items))
-        await save_item_result_message(message=sent, kind=kind, items=items)
+        deliver = delivery.edit if edit else delivery.send
+        for text, page in pages.result_pages(title, items, prefix=prefix, empty_text=empty_text):
+            sent = await deliver(message, text)
+            if sent is None:
+                return
+            deliver = delivery.send
+            if page:
+                await storage.save_bot_message(
+                    chat_id=sent.chat.id,
+                    message_id=sent.message_id,
+                    kind=kind,
+                    item_ids=",".join(str(item.id) for item in page),
+                )
 
     async def ask_recipe_overwrite_confirmation(
         *,
@@ -999,11 +994,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         )
         await answer_item_result(
             message=message,
-            text=(
-                format_updated(f"Added ingredients for {recipe.name}", added)
-                if added
-                else f"Everything for {recipe.name} is already on the list."
-            ),
+            title=f"Added ingredients for {recipe.name}",
+            empty_text=f"Everything for {recipe.name} is already on the list.",
             kind="added",
             action="add",
             source="recipe",
@@ -1011,26 +1003,37 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         )
         return True
 
-    async def send_list(message: Message) -> None:
+    async def send_list(message: Message, *, shop: bool = False) -> None:
         items = await service.list_active_deduplicated(chat_id=message.chat.id)
-        categories_by_item_id = await categorize_list_items(items)
-        sent = await delivery.send(
-            message,
-            format_items(
-                items,
-                categories_by_item_id=categories_by_item_id,
-                html=True,
-            ),
-            parse_mode="HTML",
-        )
-        if sent is None:
-            return
-        await storage.save_bot_message(
-            chat_id=message.chat.id,
-            message_id=sent.message_id,
-            kind="list",
-            item_ids=",".join(str(item.id) for item in items) or None,
-        )
+        categories = await categorize_list_items(items)
+        if categories:
+            # Even a page containing only uncategorized items needs its heading on refresh.
+            categories = {item.id: categories.get(item.id) or "Другое" for item in items}
+        for text, page in pages.item_pages(items, categories, shop=shop):
+            sent = await delivery.send(
+                message,
+                text,
+                parse_mode=None if shop else "HTML",
+                reply_markup=build_shop_keyboard(page, categories_by_item_id=categories)
+                if shop else None,
+            )
+            if sent is None:
+                return
+            if shop:
+                await storage.create_shop_session(
+                    chat_id=message.chat.id,
+                    message_id=sent.message_id,
+                    items=[
+                        (item.id, format_item(item), categories.get(item.id))
+                        for item in page
+                    ],
+                )
+            await storage.save_bot_message(
+                chat_id=message.chat.id,
+                message_id=sent.message_id,
+                kind="shop" if shop else "list",
+                item_ids=",".join(str(item.id) for item in page) or None,
+            )
 
     async def categorize_list_items(items: list[ShoppingItem]) -> dict[int, str]:
         if not items:
@@ -1092,7 +1095,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             ]
             await answer_item_result(
                 message=message,
-                text=prefix + format_updated("Added", added),
+                title="Added",
+                prefix=prefix,
                 kind="added",
                 action="add",
                 source=source,
@@ -1108,7 +1112,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
             await answer_item_result(
                 message=message,
-                text=prefix + format_updated("Removed", removed),
+                title="Removed",
+                prefix=prefix,
                 kind="removed",
                 action="remove",
                 source=source,
@@ -1127,7 +1132,8 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
             await answer_item_result(
                 message=message,
-                text=prefix + format_updated("Marked bought", bought),
+                title="Marked bought",
+                prefix=prefix,
                 kind="bought",
                 action="bought",
                 source=source,
@@ -1173,7 +1179,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
         metric_action = "remove" if action == ParsedAction.REMOVE_ITEMS else "bought"
         await answer_item_result(
             message=message,
-            text=format_updated(result_action, updated),
+            title=result_action,
             kind=kind,
             action=metric_action,
             source=source,
@@ -1599,10 +1605,16 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                 )
                 for item in items
             ]
-            record_shopping_action(action="add", source="voice_confirmation", count=len(added))
             await delivery.ack(callback, "Added")
-            sent = await delivery.edit(callback.message, format_updated("Added", added))
-            await save_item_result_message(message=sent, kind="added", items=added)
+            await answer_item_result(
+                message=callback.message,
+                title="Added",
+                kind="added",
+                action="add",
+                source="voice_confirmation",
+                items=added,
+                edit=True,
+            )
             return
 
         if action == "bought":
@@ -1625,14 +1637,16 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
                         name=item,
                     )
                 )
-            record_shopping_action(
+            await delivery.ack(callback, "Marked bought")
+            await answer_item_result(
+                message=callback.message,
+                title="Marked bought",
+                kind="bought",
                 action="bought",
                 source="voice_confirmation",
-                count=len(bought),
+                items=bought,
+                edit=True,
             )
-            await delivery.ack(callback, "Marked bought")
-            sent = await delivery.edit(callback.message, format_updated("Marked bought", bought))
-            await save_item_result_message(message=sent, kind="bought", items=bought)
             return
 
         await delivery.ack(callback, "Unknown action", show_alert=True)
@@ -1971,39 +1985,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
     async def shop(message: Message) -> None:
         if not await require_allowed(message):
             return
-        items = await service.list_active_deduplicated(chat_id=message.chat.id)
-        categories_by_item_id = await categorize_list_items(items)
-        sent = await delivery.send(
-            message,
-            format_shop_mode(
-                items,
-                categories_by_item_id=categories_by_item_id,
-            ),
-            reply_markup=build_shop_keyboard(
-                items,
-                categories_by_item_id=categories_by_item_id,
-            ),
-        )
-        if sent is None:
-            return
-        await storage.create_shop_session(
-            chat_id=message.chat.id,
-            message_id=sent.message_id,
-            items=[
-                (
-                    item.id,
-                    format_item_for_shop(item),
-                    categories_by_item_id.get(item.id),
-                )
-                for item in items
-            ],
-        )
-        await storage.save_bot_message(
-            chat_id=message.chat.id,
-            message_id=sent.message_id,
-            kind="shop",
-            item_ids=",".join(str(item.id) for item in items) or None,
-        )
+        await send_list(message, shop=True)
 
     @router.message(Command("add"))
     async def add_item(message: Message) -> None:
@@ -2021,7 +2003,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         await answer_item_result(
             message=message,
-            text=format_added(item),
+            title="Added",
             kind="added",
             action="add",
             source="command",
@@ -2040,7 +2022,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         await answer_item_result(
             message=message,
-            text=format_updated("Removed", removed),
+            title="Removed",
             kind="removed",
             action="remove",
             source="command",
@@ -2061,7 +2043,7 @@ def build_dispatcher(settings: Settings, storage: Storage) -> Dispatcher:
             return
         await answer_item_result(
             message=message,
-            text=format_updated("Marked bought", bought),
+            title="Marked bought",
             kind="bought",
             action="bought",
             source="command",
@@ -2680,10 +2662,6 @@ def text_parse_mode_text(mode: str) -> str:
         "all": "Natural text parsing runs for all non-command text in this chat.",
     }
     return descriptions[mode]
-
-
-def format_item_for_shop(item: ShoppingItem) -> str:
-    return format_item(item)
 
 
 async def convert_voice_to_webm(*, source_path: Path, webm_path: Path) -> None:

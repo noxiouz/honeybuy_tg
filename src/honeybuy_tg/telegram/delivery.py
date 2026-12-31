@@ -21,6 +21,8 @@ from aiogram.types import (
     ReactionTypeEmoji,
 )
 
+from honeybuy_tg.telegram.pages import text_pages
+
 logger = logging.getLogger(__name__)
 MAX_RETRY_AFTER = 2
 
@@ -83,9 +85,20 @@ async def send(
     parse_mode: str | None = None,
     reply_markup: InlineKeyboardMarkup | None = None,
 ) -> Message | None:
-    return await _deliver(
-        message.answer(text, parse_mode=parse_mode, reply_markup=reply_markup)
-    )
+    # HTML is rendered in complete pages before reaching delivery.
+    parts = [text] if parse_mode else list(text_pages(text))
+    sent = None
+    for index, part in enumerate(parts):
+        sent = await _deliver(
+            message.answer(
+                part,
+                parse_mode=parse_mode,
+                reply_markup=reply_markup if index == len(parts) - 1 else None,
+            )
+        )
+        if sent is None:
+            break
+    return sent
 
 
 async def edit(
@@ -95,12 +108,20 @@ async def edit(
     reply_markup: InlineKeyboardMarkup | None = None,
 ) -> Message | None:
     """Return the actual message to track, including a same-topic replacement."""
+    parts = list(text_pages(text))
+    if not parts:
+        return None
     result = await _edit(
-        message.edit_text(text, reply_markup=reply_markup), fallback=message
+        message.edit_text(parts[0], reply_markup=reply_markup if len(parts) == 1 else None),
+        fallback=message,
     )
-    if isinstance(result, Message):
-        return result
-    return message if result else None
+    if not result:
+        return None
+    for index, part in enumerate(parts[1:], start=1):
+        markup = reply_markup if index == len(parts) - 1 else None
+        if await send(message, part, reply_markup=markup) is None:
+            break
+    return result if isinstance(result, Message) else message
 
 
 async def ack(

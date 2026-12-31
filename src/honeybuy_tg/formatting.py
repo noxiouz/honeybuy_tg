@@ -2,6 +2,7 @@ from html import escape
 
 from honeybuy_tg.models import Recipe, RecipeIngredient, ShoppingItem
 
+SHOP_HEADER = "Shopping mode\nTap an item after it is in the cart."
 ShopSessionItem = tuple[int, str, bool] | tuple[int, str, bool, str | None]
 
 
@@ -90,7 +91,7 @@ def format_shop_mode(
 def format_shop_session(items: list[ShopSessionItem]) -> str:
     if not items:
         return "Shopping checklist is empty."
-    lines = ["Shopping mode", "Tap an item after it is in the cart.", ""]
+    lines = [SHOP_HEADER, ""]
     if not has_shop_categories(items):
         for item in items:
             _, item_text, checked = item[:3]
