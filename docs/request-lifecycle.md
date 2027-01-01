@@ -149,7 +149,9 @@ Once text passes the gate, processing order is significant:
    phrase without a verb stays silent in text and prompts for clarification in
    voice. These checks stop processing before undo, list changes, voice buttons
    or a successful action event.
-6. Otherwise use the recognized AI action, falling back to the deterministic
+6. For an explicit remove or bought command with multiple names, pass all
+   locally parsed names to the service for matching before any change.
+   Otherwise use the recognized AI action, falling back to the deterministic
    parse on AI failure or an AI `unknown` result.
 7. Resolve undo or pronoun-based reply context.
 8. Apply add, remove, bought, or show-list behavior. Ordinary unknown text
@@ -158,7 +160,8 @@ Once text passes the gate, processing order is significant:
 The deterministic shopping parser recognizes selected Russian and English
 prefixes, bought suffixes, and show-list phrases. It splits item lists on commas
 and on `и` or `and`, normalizes whitespace and `ё`, and filters known politeness
-or filler fragments.
+or filler fragments. Single and repeated verbs use the same punctuation and
+whitespace boundaries so `удали: хлеб` retains the named product.
 
 ## Voice
 

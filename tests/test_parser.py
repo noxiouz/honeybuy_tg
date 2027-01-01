@@ -161,3 +161,11 @@ def test_do_not_forget_to_buy_is_a_positive_request():
 
     assert parsed.action == ParsedAction.ADD_ITEMS
     assert parsed.items == ("кофе",)
+
+
+@pytest.mark.parametrize("text", ["удали, пожалуйста, хлеб", "удали: хлеб"])
+def test_punctuation_after_remove_preserves_named_target(text):
+    parsed = parse_shopping_text(text)
+
+    assert parsed.action == ParsedAction.REMOVE_ITEMS
+    assert parsed.items == ("хлеб",)

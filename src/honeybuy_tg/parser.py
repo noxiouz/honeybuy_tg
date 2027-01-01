@@ -134,22 +134,6 @@ def parse_shopping_text(
     if chain is not None:
         return chain
 
-    add_items = strip_prefix(normalized, ADD_PREFIXES)
-    if add_items is not None:
-        return items_command(ParsedAction.ADD_ITEMS, add_items)
-
-    remove_items = strip_prefix(normalized, REMOVE_PREFIXES)
-    if remove_items is not None:
-        return items_command(ParsedAction.REMOVE_ITEMS, remove_items)
-
-    bought_items = strip_prefix(normalized, BOUGHT_PREFIXES)
-    if bought_items is not None:
-        return items_command(ParsedAction.MARK_BOUGHT, bought_items)
-
-    bought_suffix = strip_suffix(normalized, BOUGHT_SUFFIXES)
-    if bought_suffix is not None:
-        return items_command(ParsedAction.MARK_BOUGHT, bought_suffix)
-
     if default_action is not None and not COMMAND_VERB.search(normalized):
         return items_command(default_action, normalized)
 
@@ -166,10 +150,10 @@ def ambiguous_command(*, needs_confirmation: bool = True) -> ParsedCommand:
 
 
 def parse_command_chain(text: str) -> ParsedCommand | None:
-    """Recognize repeated or conflicting instructions in normalized text."""
-    if UNDO_PHRASE.search(text):
-        # Only a complete undo request may reach reply-context handling.
-        return None if UNDO_PHRASE.fullmatch(text) else ambiguous_command()
+    """Recognize explicit instructions and conflicts in normalized text."""
+    # Only a complete undo request may reach reply-context handling.
+    if UNDO_PHRASE.search(text) and not UNDO_PHRASE.fullmatch(text):
+        return ambiguous_command()
 
     # Exclude the verb in a list request such as "что купить" itself.
     remainder, lists = LIST_PHRASE.subn(" ", text)
@@ -198,6 +182,11 @@ def parse_command_chain(text: str) -> ParsedCommand | None:
     ):
         return ambiguous_command()
     if len(verbs) == 1:
+        before, after = fragments
+        if not before and verbs[0] in ADD_PREFIXES + REMOVE_PREFIXES + BOUGHT_PREFIXES:
+            return items_command(action, after.lstrip(" ,;:.!?"))
+        if before and not after and action == ParsedAction.MARK_BOUGHT:
+            return items_command(action, before.rstrip(" ,;:.!?"))
         return None
 
     # Only parse chains starting with an explicit command or a bought suffix.
@@ -245,22 +234,6 @@ def parsed_command_from_ai(payload: dict[str, Any]) -> ParsedCommand:
         if isinstance(clarification, str)
         else None,
     )
-
-
-def strip_prefix(text: str, prefixes: tuple[str, ...]) -> str | None:
-    for prefix in sorted(prefixes, key=len, reverse=True):
-        if text == prefix:
-            return ""
-        if text.startswith(prefix + " "):
-            return text[len(prefix) :].strip(" ,;:")
-    return None
-
-
-def strip_suffix(text: str, suffixes: tuple[str, ...]) -> str | None:
-    for suffix in sorted(suffixes, key=len, reverse=True):
-        if text.endswith(" " + suffix):
-            return text[: -len(suffix)].strip(" ,;:")
-    return None
 
 
 def items_command(action: ParsedAction, raw_items: str) -> ParsedCommand:

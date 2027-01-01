@@ -5,11 +5,13 @@ import pytest
 from aiogram.methods import SendMessage
 from aiogram.types import Voice
 
+from honeybuy_tg.models import ItemStatus
 from honeybuy_tg.parser import ParsedAction, ambiguous_command, parse_shopping_text
 from honeybuy_tg.telegram_bot import parse_text_command_with_ai_fallback
 from tests.test_telegram_bot import (
     build_inline_test_context,
     make_text_update,
+    sent_message_texts,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -251,6 +253,8 @@ async def test_remove_from_the_list_is_not_a_second_command():
     [
         ("удали хлеб", "remove_items", "__last_added__", False, False),
         ("удали хлеб", "remove_items", "__last_added__", True, False),
+        ("удали, пожалуйста, хлеб", "remove_items", "__last_added__", False, False),
+        ("удали, пожалуйста, хлеб", "remove_items", "__last_added__", True, False),
         ("хлеб куплен", "mark_bought", "это", True, True),
         ("удали хлеб", "remove_items", "это", False, True),
         ("удали это", "remove_items", "молоко", False, True),
@@ -278,3 +282,41 @@ async def test_ai_cannot_swap_named_products_and_context_references(
     assert answer.parse_mode is None
     assert answer.reply_markup is None
     assert ambiguous_command().clarification_question in answer.text
+
+
+@pytest.mark.parametrize("voice", [False, True])
+@pytest.mark.parametrize(
+    "text, action",
+    [
+        ("удали молоко и чай", "remove_items"),
+        ("купил молоко и чай", "mark_bought"),
+    ],
+)
+async def test_partial_ai_parse_cannot_skip_unresolved_item(
+    tmp_path, voice, text, action
+):
+    storage, dispatcher, session, bot, before, _ = await tracked_add(tmp_path)
+
+    await send_command(
+        dispatcher, bot, text, voice=voice, ai_action=action, ai_item="молоко"
+    )
+
+    assert await storage.list_items(chat_id=1) == before
+    reply = " ".join(sent_message_texts(session)).casefold()
+    assert reply and "marked bought" not in reply and "removed" not in reply
+    with storage.connect() as db:
+        assert not db.execute(
+            "SELECT 1 FROM events WHERE raw_text = ? AND status = 'ok'", (text,)
+        ).fetchone()
+
+
+async def test_partial_ai_parse_preserves_both_resolved_names(tmp_path):
+    storage, dispatcher, _, bot, *_ = await tracked_add(tmp_path)
+    await storage.add_item(chat_id=1, name="чай", created_by=42)
+
+    await send_command(
+        dispatcher, bot, "купил молоко и чай", voice=False, ai_action="mark_bought"
+    )
+
+    bought = await storage.list_items(chat_id=1, status=ItemStatus.BOUGHT)
+    assert {item.name for item in bought} == {"молоко", "чай"}

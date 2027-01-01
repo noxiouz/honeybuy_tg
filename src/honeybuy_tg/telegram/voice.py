@@ -69,12 +69,15 @@ async def parse_text_command_with_ai_fallback(
         if (
             local.action in {ParsedAction.REMOVE_ITEMS, ParsedAction.MARK_BOUGHT}
             and not is_undo_added_request(text)
-            and any(
+        ):
+            if any(
                 check(ai.items) != check(local.items)
                 for check in (is_context_item_reference, is_last_added_reference)
-            )
-        ):
-            return ambiguous_command()
+            ):
+                return ambiguous_command()
+            # Preflight every explicit name even if the AI returned only a subset.
+            if len(local.items) > 1:
+                return local
         return ai
     if local.action == ParsedAction.UNKNOWN and ai and (
         ai.needs_confirmation or ai.clarification_question

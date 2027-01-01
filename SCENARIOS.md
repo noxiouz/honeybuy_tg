@@ -455,6 +455,11 @@ For example, `купить молоко и ещё купить хлеб` adds mi
 `купить купить хлеб` adds bread, and `молоко купил и хлеб купила` marks both
 items bought. The polite request `не забудь купить кофе` adds coffee.
 
+A single remove or bought command can also name several products. For
+`удали молоко и чай` or `купил молоко и чай`, both names must resolve before
+either product changes, even if the AI returned only milk. Punctuation after
+the verb preserves the named target, as in `удали, пожалуйста, хлеб`.
+
 When the message mixes actions (`купил молоко, купить хлеб`), negates one
 (`купи молоко, хлеб не надо`), or offers a choice (`купи молоко или купи хлеб`),
 the bot asks for clarification in plain text. It does the same if the AI
