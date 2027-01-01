@@ -184,7 +184,9 @@ The service resolves identity in this order:
 
 List reconciliation backfills missing canonical keys and reconsiders unstable
 keys when an AI normalizer is configured. The local fallback keeps non-ASCII
-letters and treats a comma followed by a numeric quantity as a separator.
+letters. It strips a comma suffix only when the entire suffix is a number
+optionally followed by a recognized weight, volume or count unit. For example,
+`milk, 200 ml` matches `milk`, while `milk, 2 eggs` remains a separate item.
 The service rechecks legacy keys that lost information, such as `1` for
 `сыр 1`, including cached identities.
 

@@ -452,6 +452,7 @@ async def test_service_deduplicates_existing_cross_language_active_items(tmp_pat
         (["сыр 1", "хлеб 1"], "сыр 1", ["сыр 1"]),
         (["сыр, 200 г", "сырники"], "сыр", ["сыр, 200 г"]),
         (["milk, bread"], "milk", []),
+        (["milk, 2 eggs", "milk, 200 ml"], "milk", ["milk, 200 ml"]),
     ],
 )
 async def test_service_changes_only_equivalent_names_without_ai(
@@ -475,7 +476,7 @@ async def test_service_changes_only_equivalent_names_without_ai(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "legacy_key"),
-    [("сыр 1", "1"), ("milk, bread", "milk")],
+    [("сыр 1", "1"), ("milk, bread", "milk"), ("milk, 2 eggs", "milk")],
 )
 async def test_legacy_lossy_key_cannot_select_unrelated_item(tmp_path, name, legacy_key):
     storage = Storage(tmp_path / "test.sqlite3")
@@ -512,3 +513,15 @@ async def test_batch_resolves_once_per_row_in_request_order(tmp_path):
     assert [item.id for item in changed] == ids
     assert await service.list_active(chat_id=1) == []
     assert await service.list_active(chat_id=2) == [other]
+
+
+@pytest.mark.asyncio
+async def test_dedup_keeps_literal_item_with_digit_after_comma(tmp_path):
+    service = ShoppingListService(Storage(tmp_path / "test.sqlite3"))
+    await service.storage.init()
+    for name in ("milk", "milk, 2 eggs"):
+        await service.add_item(chat_id=1, name=name, user_id=10)
+
+    items = await service.list_active_deduplicated(chat_id=1)
+
+    assert {item.name for item in items} == {"milk", "milk, 2 eggs"}

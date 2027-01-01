@@ -489,15 +489,20 @@ def duplicate_keep_score(item: ShoppingItem) -> tuple[int, int]:
 
 
 def is_lossy_local_key(name: str, key: str) -> bool:
-    # Older fallback keys discarded non-ASCII letters (e.g. сыр 1 -> 1).
+    # Older fallbacks dropped comma suffixes and sometimes non-ASCII letters.
     base = recipe_ingredient_base_name(name)
-    legacy_key = clean_canonical_key(base) or base
-    return key == legacy_key and key != local_item_identity(name).canonical_key
+    return (
+        key in (base, clean_canonical_key(base))
+        and key != local_item_identity(name).canonical_key
+    )
 
 
 def local_item_identity(name: str) -> ItemIdentity:
     base, _, suffix = name.partition(",")
-    has_quantity = suffix.lstrip()[:1].isdigit()
+    has_quantity = re.fullmatch(
+        r"\d+(?:[.,]\d+)?(?:\s*(?:mg|g|kg|ml|l|oz|lb|pcs?|мг|г|кг|мл|л|шт))?",
+        suffix.strip().casefold(),
+    )
     canonical_name = base.strip() if base.strip() and has_quantity else name
     normalized = normalize_item_name(canonical_name)
     canonical_key = (
