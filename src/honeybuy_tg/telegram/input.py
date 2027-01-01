@@ -230,6 +230,8 @@ async def text_message(
         )
         return
     parsed = await parse_text_with_ai_fallback(honeybuy, parsed_text)
+    if parsed.ambiguous and not parsed.needs_confirmation:
+        return
     if await ask_for_clarification(message, parsed) or await apply_reply_context_command(
         honeybuy,
         message=message,

@@ -21,6 +21,7 @@ from honeybuy_tg.parser import (
     ParsedAction,
     ParsedCommand,
     ambiguous_command,
+    is_undo_added_request,
     parse_shopping_text,
     parsed_command_from_ai,
 )
@@ -33,6 +34,8 @@ from honeybuy_tg.telegram.shopping import (
     apply_parsed_command,
     apply_reply_context_command,
     ask_for_clarification,
+    is_context_item_reference,
+    is_last_added_reference,
 )
 
 logger = logging.getLogger("honeybuy_tg.telegram_bot")
@@ -59,7 +62,18 @@ async def parse_text_command_with_ai_fallback(
     if local.ambiguous or local.repeated:
         return local
     if ai and ai.action != ParsedAction.UNKNOWN:
-        if default_action is None and local.action not in {ParsedAction.UNKNOWN, ai.action}:
+        if default_action is None and local.action not in {
+            ParsedAction.UNKNOWN, ai.action
+        }:
+            return ambiguous_command()
+        if (
+            local.action in {ParsedAction.REMOVE_ITEMS, ParsedAction.MARK_BOUGHT}
+            and not is_undo_added_request(text)
+            and any(
+                check(ai.items) != check(local.items)
+                for check in (is_context_item_reference, is_last_added_reference)
+            )
+        ):
             return ambiguous_command()
         return ai
     if local.action == ParsedAction.UNKNOWN and ai and (

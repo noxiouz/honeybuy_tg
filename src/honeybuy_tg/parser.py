@@ -76,9 +76,8 @@ COMMAND_VERB = re.compile(
     + "|".join(sorted(VERB_ACTIONS, key=len, reverse=True))
     + r")(?=$|[\s,;:.!?])"
 )
-AMBIGUOUS_ACTION = re.compile(
-    r"\b(?:не|not|don['’]t(?! forget\b)|или|or)\b|\b(?:может быть|maybe)[ ,]*$"
-)
+SPECULATION_OR_CHOICE = re.compile(r"\b(?:может быть|maybe|или|or)\b")
+NEGATION = re.compile(r"\b(?:не|not|don['’]t(?! forget\b))\b")
 CHAIN_CONNECTOR = re.compile(
     r"\b(?:и|and|[иа] еще|and don['’]t forget)$|, а$|^(?:и|and|а)\b"
 )
@@ -157,10 +156,10 @@ def parse_shopping_text(
     return unknown_command()
 
 
-def ambiguous_command() -> ParsedCommand:
+def ambiguous_command(*, needs_confirmation: bool = True) -> ParsedCommand:
     return ParsedCommand(
         action=ParsedAction.UNKNOWN,
-        needs_confirmation=True,
+        needs_confirmation=needs_confirmation,
         clarification_question="Please send one clear shopping action at a time.",
         ambiguous=True,
     )
@@ -179,6 +178,9 @@ def parse_command_chain(text: str) -> ParsedCommand | None:
 
     clauses = COMMAND_VERB.split(text)
     verbs = clauses[1::2]
+    if SPECULATION_OR_CHOICE.search(text):
+        # Without an explicit action this may just be conversation in a group.
+        return ambiguous_command(needs_confirmation=bool(verbs))
     if not verbs:
         return None
 
@@ -191,7 +193,7 @@ def parse_command_chain(text: str) -> ParsedCommand | None:
 
     action = VERB_ACTIONS[verbs[0]]
     fragments = clauses[::2]
-    if any(AMBIGUOUS_ACTION.search(part) for part in fragments) or any(
+    if any(NEGATION.search(part) for part in fragments) or any(
         VERB_ACTIONS[v] != action for v in verbs
     ):
         return ambiguous_command()

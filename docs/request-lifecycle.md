@@ -144,8 +144,11 @@ Once text passes the gate, processing order is significant:
 5. Check the deterministic parse. A repeated action supplies the complete item
    list, even if the AI suggested a different action. Mixed, negated, alternative
    or speculative commands require clarification. So does a conflict between
-   one explicit action and a confident AI result. These checks stop processing
-   before undo, list changes, voice buttons or a successful action event.
+   one explicit action and a confident AI result, including substitutions
+   between named products and reply or undo references. A choice or speculative
+   phrase without a verb stays silent in text and prompts for clarification in
+   voice. These checks stop processing before undo, list changes, voice buttons
+   or a successful action event.
 6. Otherwise use the recognized AI action, falling back to the deterministic
    parse on AI failure or an AI `unknown` result.
 7. Resolve undo or pronoun-based reply context.

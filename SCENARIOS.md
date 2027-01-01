@@ -460,8 +460,10 @@ When the message mixes actions (`купил молоко, купить хлеб`
 the bot asks for clarification in plain text. It does the same if the AI
 disagrees with a single explicit action, such as interpreting `купить молоко`
 as a purchase already made. Neither these requests nor speculative phrases
-such as `может быть купить молоко` may change the list, trigger undo, or
-create bare voice item buttons.
+such as `может быть, молоко куплено` or `купи молоко и, может быть, хлеб`
+may change the list, trigger undo, or create bare voice item buttons.
+For choices without an explicit action such as `молоко или хлеб`, the bot
+leaves text unanswered and asks for clarification on voice input.
 
 The bot also asks for clarification when an undo or list request accompanies
 a different command, in either order. Examples include `отмени и купи сыр`,
@@ -591,6 +593,12 @@ even in a reply to a tracked result. It must never undo an unrelated addition.
 Given the user replies to a tracked bot `Added` result,
 when the text means undo or remove the added items,
 then the bot removes the item ids tracked for that bot message.
+
+If the user names a product in a remove or bought command, the AI cannot
+replace that name with a reference to the latest addition or a reply target.
+Replacing a reply pronoun with a product name also requires clarification.
+For example, replying `удали хлеб` to a message about milk must not remove
+the milk.
 
 ### REPLY-003 Mark Replied Single Item Bought
 
