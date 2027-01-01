@@ -127,6 +127,16 @@ def test_same_action_chain_keeps_only_items_in_order(text, action, items):
         "купи молоко, хлеб не надо",
         "buy milk and remove bread",
         "купи молоко или купи хлеб",
+        "хлеб не надо",
+        "хлеб не нужно",
+        "купить сыр и отмени",
+        "отмени и купить сыр",
+        "купи сыр, покажи список",
+        "покажи список, купи сыр",
+        "отмени и покажи список",
+        "покажи список и отмени",
+        "купи сыр и что купить",
+        "что купить, купи сыр",
     ],
 )
 def test_ambiguous_actions_require_specific_clarification_even_for_voice_retry(
@@ -134,6 +144,7 @@ def test_ambiguous_actions_require_specific_clarification_even_for_voice_retry(
 ):
     parsed = parse_shopping_text(text, default_action=default)
 
+    assert parsed.ambiguous
     assert not parsed.items
     assert parsed.clarification_question
     assert (

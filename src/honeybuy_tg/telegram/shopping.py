@@ -23,6 +23,7 @@ from honeybuy_tg.models import ShoppingItem
 from honeybuy_tg.parser import (
     ParsedAction,
     ParsedCommand,
+    is_undo_added_request,
     normalize_text,
 )
 from honeybuy_tg.storage import normalize_item_name
@@ -49,29 +50,6 @@ CONTEXT_ITEM_REFERENCES = {
     "it",
 }
 
-UNDO_ADDED_REQUESTS = {
-    "отмени",
-    "отмена",
-    "отмени последнее",
-    "отмени предыдущее",
-    "отмени предыдущие",
-    "отмени добавленное",
-    "удали последнее",
-    "удали предыдущее",
-    "удали предыдущие",
-    "удали добавленное",
-    "убери последнее",
-    "убери предыдущее",
-    "убери предыдущие",
-    "убери добавленное",
-    "последнее убери",
-    "предыдущее убери",
-    "не надо",
-    "не нужно",
-    "undo",
-    "undo last",
-}
-
 
 def is_context_item_reference(items: tuple[str, ...]) -> bool:
     return bool(items) and all(
@@ -81,30 +59,6 @@ def is_context_item_reference(items: tuple[str, ...]) -> bool:
 
 def is_last_added_reference(items: tuple[str, ...]) -> bool:
     return items == (LAST_ADDED_REFERENCE,)
-
-
-def is_undo_added_request(text: str) -> bool:
-    normalized = normalize_text(text)
-    if normalized in UNDO_ADDED_REQUESTS:
-        return True
-    if normalized.endswith(" не надо") or normalized.endswith(" не нужно"):
-        return True
-    return any(
-        phrase in normalized
-        for phrase in (
-            "что было добавлено",
-            "что добавил",
-            "что добавили",
-            "то что добавил",
-            "то что добавили",
-            "которое добавил",
-            "которое добавили",
-        )
-    ) and (
-        normalized.startswith("удали")
-        or normalized.startswith("убери")
-        or normalized.startswith("отмени")
-    )
 
 
 def parse_item_ids(raw_item_ids: str | None) -> tuple[int, ...]:

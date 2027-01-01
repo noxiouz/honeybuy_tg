@@ -5,7 +5,8 @@ import pytest
 from aiogram.methods import SendMessage
 from aiogram.types import Voice
 
-from honeybuy_tg.parser import parse_shopping_text
+from honeybuy_tg.parser import ParsedAction, parse_shopping_text
+from honeybuy_tg.telegram_bot import parse_text_command_with_ai_fallback
 from tests.test_telegram_bot import (
     build_inline_test_context,
     make_text_update,
@@ -14,8 +15,16 @@ from tests.test_telegram_bot import (
 pytestmark = pytest.mark.asyncio
 
 
-async def send_command(dispatcher, bot, text, *, voice, ai_action, question=None):
-    update = make_text_update(text, message_id=20, update_id=2)
+async def send_command(
+    dispatcher, bot, text, *, voice, ai_action, question=None, reply_id=None
+):
+
+    update = make_text_update(
+        text,
+        message_id=reply_id + 1 if reply_id else 20,
+        reply_text="Added молоко" if reply_id else None,
+        update_id=2,
+    )
     if voice:
         note = Voice(file_id="voice", file_unique_id="unique", duration=1)
         message = update.message.model_copy(update={"text": None, "voice": note})
@@ -25,7 +34,7 @@ async def send_command(dispatcher, bot, text, *, voice, ai_action, question=None
         parser = AsyncMock()
         parser.parse.return_value = {
             "action": ai_action,
-            "items": ["молоко"],
+            "items": ["__last_added__"] if ai_action == "remove_items" else ["молоко"],
             "needs_confirmation": question is not None,
             "clarification_question": question,
         }
@@ -138,3 +147,80 @@ async def test_noncommands_do_not_mutate_or_offer_bare_items(
         for request in session.requests
         if isinstance(request, SendMessage)
     )
+
+
+@pytest.mark.parametrize(
+    "text, voice, ai_action, reply",
+    [
+        ("хлеб не надо", False, None, False),
+        ("хлеб не нужно", True, None, False),
+        ("хлеб не надо", True, "remove_items", True),
+        ("хлеб не нужно", False, "remove_items", False),
+        ("купить сыр и отмени", False, None, False),
+        ("отмени и купи сыр", True, "remove_items", False),
+        ("купи сыр, покажи список", True, None, False),
+        ("отмени и покажи список", False, "remove_items", True),
+        ("что купить, купи сыр", False, None, False),
+    ],
+)
+async def test_ambiguous_undo_or_list_cannot_apply_previous_add(
+    tmp_path, text, voice, ai_action, reply
+):
+    storage, dispatcher, session, bot = await build_inline_test_context(tmp_path)
+    await dispatcher.feed_update(bot, make_text_update("/add молоко"))
+    before = await storage.list_items(chat_id=1)
+    assert [item.name for item in before] == ["молоко"]
+    added_id = session.next_message_id
+    assert await storage.get_bot_message(chat_id=1, message_id=added_id)
+    session.requests.clear()
+
+    await send_command(
+        dispatcher,
+        bot,
+        text,
+        voice=voice,
+        ai_action=ai_action,
+        reply_id=added_id if reply else None,
+    )
+
+    assert await storage.list_items(chat_id=1) == before
+    (answer,) = [
+        request for request in session.requests if isinstance(request, SendMessage)
+    ]
+    assert answer.parse_mode is None
+    assert answer.reply_markup is None
+    prompt = parse_shopping_text(text).clarification_question
+    assert prompt and prompt in answer.text
+    with storage.connect() as db:
+        assert not db.execute("SELECT 1 FROM pending_confirmations").fetchone()
+        assert not db.execute(
+            "SELECT 1 FROM events WHERE raw_text = ? AND status = 'ok'", (text,)
+        ).fetchone()
+
+
+@pytest.mark.parametrize("text", ["не надо", "это не надо", "отмени"])
+async def test_explicit_undo_still_applies_latest_add(tmp_path, text):
+    storage, dispatcher, _, bot = await build_inline_test_context(tmp_path)
+    await dispatcher.feed_update(bot, make_text_update("/add молоко"))
+    assert await storage.list_items(chat_id=1)
+
+    await send_command(dispatcher, bot, text, voice=False, ai_action=None)
+
+    assert await storage.list_items(chat_id=1) == []
+
+
+async def test_remove_from_the_list_is_not_a_second_command():
+    parser = AsyncMock()
+    parser.parse.return_value = {
+        "action": "remove_items",
+        "items": ["milk"],
+        "needs_confirmation": False,
+        "clarification_question": None,
+    }
+
+    parsed = await parse_text_command_with_ai_fallback(
+        "remove milk from the list", text_parser=parser
+    )
+
+    assert parsed.action == ParsedAction.REMOVE_ITEMS
+    assert parsed.items == ("milk",)

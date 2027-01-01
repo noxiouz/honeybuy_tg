@@ -463,6 +463,10 @@ as a purchase already made. Neither these requests nor speculative phrases
 such as `может быть купить молоко` may change the list, trigger undo, or
 create bare voice item buttons.
 
+The bot also asks for clarification when an undo or list request accompanies
+a different command, in either order. Examples include `отмени и купи сыр`,
+`купи сыр и что купить`, and `покажи список и отмени`.
+
 ## Voice Input
 
 ### VOICE-001 Direct Voice Message
@@ -577,6 +581,10 @@ when the user sends `отмени`, `отмена`, `не надо`, or another 
 phrase without replying to a message,
 then the bot removes the items on the latest tracked `Added` message.
 For a multi-page result this is the last successfully tracked page.
+
+The complete phrases `это не надо` and `это не нужно` also request undo.
+A named item such as `хлеб не надо` or `хлеб не нужно` requires clarification,
+even in a reply to a tracked result. It must never undo an unrelated addition.
 
 ### REPLY-002 Undo Items From Replied Bot Message
 

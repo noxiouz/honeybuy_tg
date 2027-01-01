@@ -83,14 +83,29 @@ CHAIN_CONNECTOR = re.compile(
     r"\b(?:и|and|[иа] еще|and don['’]t forget)$|, а$|^(?:и|and|а)\b"
 )
 
+BARE_LIST_WORDS = {"список", "list"}
 SHOW_LIST_PHRASES = {
-    "список",
+    *BARE_LIST_WORDS,
     "покажи список",
     "что купить",
     "что надо купить",
-    "list",
     "show list",
 }
+
+UNDO_PHRASE = re.compile(
+    r"(?<![^\s,;:.!?])(?:"
+    r"отмени|отмена|undo(?: last)?|(?:это )?не (?:надо|нужно)"
+    r"|(?:последнее|предыдущее) убери"
+    r"|(?:отмени|удали|убери) (?:последнее|предыдущее|предыдущие|добавленное"
+    r"|(?:(?:то,? )?что|которое) (?:было добавлено|добавили?)"
+    r"(?: в предыдущем сообщении)?)"
+    r")(?=$|[\s,;:.!?])"
+)
+LIST_PHRASE = re.compile(
+    r"(?<![^\s,;:.!?])(?:"
+    + "|".join(sorted(SHOW_LIST_PHRASES - BARE_LIST_WORDS))
+    + r")(?=$|[\s,;:.!?])"
+)
 
 FILLER_ITEMS = {
     "пожалуйста",
@@ -99,6 +114,10 @@ FILLER_ITEMS = {
     "что еще",
     "что еще?",
 }
+
+
+def is_undo_added_request(text: str) -> bool:
+    return UNDO_PHRASE.fullmatch(normalize_text(text)) is not None
 
 
 def parse_shopping_text(
@@ -149,10 +168,26 @@ def ambiguous_command() -> ParsedCommand:
 
 def parse_command_chain(text: str) -> ParsedCommand | None:
     """Recognize repeated or conflicting instructions in normalized text."""
+    if UNDO_PHRASE.search(text):
+        # Only a complete undo request may reach reply-context handling.
+        return None if UNDO_PHRASE.fullmatch(text) else ambiguous_command()
+
+    # Exclude the verb in a list request such as "что купить" itself.
+    remainder, lists = LIST_PHRASE.subn(" ", text)
+    if lists > 1 or (lists and COMMAND_VERB.search(remainder)):
+        return ambiguous_command()
+
     clauses = COMMAND_VERB.split(text)
     verbs = clauses[1::2]
     if not verbs:
         return None
+
+    # "list" can be a noun ("remove milk from the list") or its own clause.
+    if any(
+        part.strip() in BARE_LIST_WORDS
+        for part in re.split(r"[,;:.!?]|\b(?:и|and|а)\b", text)
+    ):
+        return ambiguous_command()
 
     action = VERB_ACTIONS[verbs[0]]
     fragments = clauses[::2]

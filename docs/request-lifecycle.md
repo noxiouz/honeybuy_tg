@@ -217,6 +217,10 @@ display text.
 - Only a reply target from the same chat can identify a tracked message.
   An external reply alone or a message from another chat cannot supply item
   IDs or trigger a lookup of the latest addition.
+- The deterministic parser matches undo phrases against the whole request.
+  It asks for clarification on named negations such as `хлеб не надо` and on
+  combinations of undo, list and item commands. This check runs before reply
+  lookup even if the AI suggested removing the latest addition.
 - An undo reply requires a tracked `added` result on the exact message.
   Replying to an untracked message leaves the list unchanged.
 - Each delivered page tracks only its displayed items. An undo without a
